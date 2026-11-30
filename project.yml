@@ -1,0 +1,47 @@
+name: TMacs
+options:
+  bundleIdPrefix: com.tmacs
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+packages:
+  TMacsCore:
+    path: Packages/TMacsCore
+targets:
+  TMacs:
+    type: application
+    platform: macOS
+    sources: [App/TMacs]
+    dependencies:
+      - package: TMacsCore
+    settings:
+      base:
+        # Placeholder bundle id; final id is an open decision (see SPECIFICATION D8).
+        PRODUCT_BUNDLE_IDENTIFIER: com.tmacs.TMacs
+        INFOPLIST_FILE: App/TMacs/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/TMacs/TMacs.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+  TMacsTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [TMacsTests]
+    dependencies:
+      - target: TMacs
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.tmacs.TMacsTests
+schemes:
+  TMacs:
+    build:
+      targets:
+        TMacs: all
+    test:
+      targets: [TMacsTests]
