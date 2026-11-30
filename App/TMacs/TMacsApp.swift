@@ -5,19 +5,43 @@ import TMacsUI
 
 @main
 struct TMacsApp: App {
+    @State private var model = AppModel()
+    @Environment(\.openWindow) private var openWindow
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        // The home screen: saved connections. One instance.
+        Window("TMacs", id: "home") {
+            HomeView(model: model) { openWindow(value: $0) }
+                .task { await autoConnectForDevelopment() }
+        }
+        .defaultSize(width: 760, height: 520)
+
+        // One window per tmux session. Opening the same host+session again focuses the existing window.
+        WindowGroup("tmux", for: WorkspaceRequest.self) { $request in
+            if let request {
+                WorkspaceWindow(model: model, request: request)
+            }
         }
         .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1100, height: 720)
+    }
+
+    /// Developer hook: TMACS_AUTOCONNECT=1 with TMACS_HOST / TMACS_SESSION opens a workspace straight away.
+    private func autoConnectForDevelopment() async {
+        let env = ProcessInfo.processInfo.environment
+        guard env["TMACS_AUTOCONNECT"] != nil, let host = env["TMACS_HOST"], !host.isEmpty else { return }
+        openWindow(value: WorkspaceRequest(host: host, session: env["TMACS_SESSION"] ?? "main"))
+        if DebugProbe.path != nil {
+            for _ in 0..<100 where DebugProbe.controller == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            if let c = DebugProbe.controller { await DebugProbe.run(controller: c) }
+        }
     }
 }
 
-/// Temporary connect screen: type an ssh host alias (from ~/.ssh/config) and a tmux session name.
-/// Replaced by the Home screen and session picker in E5.
-struct ContentView: View {
-    @State private var host = ProcessInfo.processInfo.environment["TMACS_HOST"] ?? ""
-    @State private var session = ProcessInfo.processInfo.environment["TMACS_SESSION"] ?? "main"
+/// Hosts one tmux session: connects over ssh when the window appears and disconnects when it goes away.
+struct WorkspaceWindow: View {
+    let model: AppModel
+    let request: WorkspaceRequest
     @State private var workspace: WorkspaceController?
     @State private var error: String?
 
@@ -26,52 +50,29 @@ struct ContentView: View {
             if let workspace {
                 WorkspaceView(controller: workspace)
                     .ignoresSafeArea()      // tab bar sits in the (hidden) title bar area, beside the traffic lights
-                    .navigationTitle(workspace.state.name.isEmpty ? "TMacs" : workspace.state.name)
+                    .navigationTitle("\(request.session) — \(request.host)")
+            } else if let error {
+                VStack(spacing: 10) {
+                    Text("Could not connect").font(.headline)
+                    Text(error).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                connectForm
+                ProgressView("Connecting to \(request.host)…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 640, minHeight: 400)
-        // Close the ssh connection when the window goes away or the app quits (the tmux session itself keeps running).
+        .frame(minWidth: 520, minHeight: 340)
+        .task {
+            guard workspace == nil else { return }
+            do {
+                let c = try WorkspaceController.connect(host: request.host, session: request.session,
+                                                        sshConfigPath: model.sshConfigOverride,
+                                                        extraSSHOptions: model.probe.controlOptions(master: false))
+                workspace = c
+                DebugProbe.controller = c
+            } catch { self.error = "\(error)" }
+        }
+        // Close the ssh connection when the window goes away or the app quits (the tmux session keeps running).
         .onDisappear { workspace?.disconnect() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace?.disconnect() }
-        .task {
-            if ProcessInfo.processInfo.environment["TMACS_AUTOCONNECT"] != nil, !host.isEmpty { connect() }
-            if DebugProbe.path != nil {
-                if ProcessInfo.processInfo.environment["TMACS_DEBUG_FORM"] != nil { await DebugProbe.emulateFormConnect() }
-                for _ in 0..<100 where self.workspace == nil { try? await Task.sleep(for: .milliseconds(100)) }
-                if let workspace = self.workspace { await DebugProbe.run(controller: workspace) }
-            }
-        }
-    }
-
-    private var connectForm: some View {
-        VStack(spacing: 14) {
-            Text("TMacs").font(.system(size: 28, weight: .bold, design: .rounded))
-            Text("Connect to a tmux session over SSH").foregroundStyle(.secondary)
-            VStack(spacing: 8) {
-                TextField("SSH host (alias from ~/.ssh/config)", text: $host)
-                TextField("tmux session name", text: $session)
-            }
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 320)
-            Button("Connect", action: connect)
-                .keyboardShortcut(.defaultAction)
-                .disabled(host.isEmpty || session.isEmpty)
-            Text("For now the host must already be in known_hosts and log in without a prompt (key via ssh-agent or Keychain). Password and host-key prompts arrive in a later release.")
-                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center).frame(width: 340)
-            if let error { Text(error).foregroundStyle(.red).font(.caption) }
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func connect() {
-        do {
-            // TMACS_SSH_CONFIG lets a developer point at a different ssh config (e.g. the test sshd).
-            workspace = try WorkspaceController.connect(host: host, session: session,
-                                                        sshConfigPath: ProcessInfo.processInfo.environment["TMACS_SSH_CONFIG"])
-            error = nil
-        } catch { self.error = "\(error)" }
     }
 }

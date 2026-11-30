@@ -47,8 +47,9 @@ public final class WorkspaceController {
 
     /// Opens an ssh + `tmux -CC` connection using system ssh and starts the workspace.
     public static func connect(host: String, session: String, sshConfigPath: String? = nil,
-                               tmuxPath: String = "tmux") throws -> WorkspaceController {
-        let cmd = SSHCommand(host: host, sshConfigPath: sshConfigPath, tmuxPath: tmuxPath, mode: .attachOrCreate(session: session))
+                               tmuxPath: String = "tmux", extraSSHOptions: [String] = []) throws -> WorkspaceController {
+        let cmd = SSHCommand(host: host, sshConfigPath: sshConfigPath, tmuxPath: tmuxPath, mode: .attachOrCreate(session: session),
+                             extraSSHOptions: extraSSHOptions)
         let transport = try PTYTransport(executable: SSHCommand.executable, arguments: cmd.arguments())
         let controller = WorkspaceController(client: ControlClient(transport: transport), transport: transport)
         controller.start()

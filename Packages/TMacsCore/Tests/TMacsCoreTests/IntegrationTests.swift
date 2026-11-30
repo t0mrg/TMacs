@@ -141,3 +141,23 @@ final class Box: @unchecked Sendable {
     func append(_ x: [UInt8]) { l.lock(); b += x; l.unlock() }
     var text: String { l.lock(); defer { l.unlock() }; return String(decoding: b, as: UTF8.self) }
 }
+
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+struct ProbeIntegrationTests {
+    @Test func listsRealSessionsOverSharedConnection() async throws {
+        let cfg = ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"]!
+        let dir = "/tmp/tmacs-cm-" + String(UUID().uuidString.prefix(6))
+        let probe = SSHProbe(sshConfigPath: cfg, controlDirectory: dir)
+        let name = uniqueSession("tmacs-it-list")
+        try IntegrationTests.externalTmux("new-session -d -s \(name)")
+        defer { try? IntegrationTests.externalTmux("kill-session -t \(name)") }
+        let result = await probe.listSessions(host: "tmacs-test")
+        let found = try #require(result.sessions.first { $0.name == name })
+        #expect(found.windows == 1 && !found.isAttached)
+        // Second call reuses the master connection.
+        #expect((await probe.listSessions(host: "tmacs-test")).sessions.contains { $0.name == name })
+        let bad = await SSHProbe(sshConfigPath: cfg, controlDirectory: dir, connectTimeout: 3).listSessions(host: "tmacs-test", overrides: ["-o", "Port=1"])
+        #expect(!bad.isReachable)
+        _ = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "-o", "ControlPath=\(dir)/%C", "-O", "exit", "tmacs-test"])
+    }
+}
