@@ -7,12 +7,21 @@ import TMacsUI
 /// window/view/focus state, resizes the window, types a command through the real event path, and dumps again.
 @MainActor
 enum DebugProbe {
+    /// Set by the workspace window so the probe can find the controller of the session it opened.
+    static var controller: WorkspaceController?
+
+    /// The window that hosts a workspace (the home window also exists now).
+    static func workspaceWindow() -> NSWindow? {
+        func has(_ v: NSView) -> Bool { v is WorkspaceRootView || v.subviews.contains(where: has) }
+        return NSApp.windows.first { $0.contentView.map(has) ?? false }
+    }
+
     static var path: String? { ProcessInfo.processInfo.environment["TMACS_DEBUG_DUMP"] }
 
     /// Emulates the user's flow: focus the host text field, then press Return (default button).
     static func emulateFormConnect() async {
         try? await Task.sleep(for: .seconds(1))
-        guard let w = NSApp.windows.first(where: { $0.contentView != nil }) else { return }
+        guard let w = workspaceWindow() else { return }
         func firstField(_ v: NSView) -> NSTextField? {
             if let f = v as? NSTextField, f.isEditable { return f }
             for s in v.subviews { if let f = firstField(s) { return f } }
@@ -37,7 +46,7 @@ enum DebugProbe {
         func dump(_ label: String) async {
             log("=== \(label)")
             log("app active: \(NSApp.isActive), windows: \(NSApp.windows.count), key: \(NSApp.keyWindow != nil), main: \(NSApp.mainWindow != nil)")
-            guard let w = NSApp.windows.first(where: { $0.contentView != nil && $0.isVisible }) ?? NSApp.windows.first else { log("no window"); return }
+            guard let w = workspaceWindow() else { log("no window"); return }
             log("window frame: \(w.frame) content: \(w.contentLayoutRect) appearance: \(w.effectiveAppearance.name.rawValue) isKey: \(w.isKeyWindow)")
             log("firstResponder: \(String(describing: w.firstResponder.map { type(of: $0) }))")
             log("tmux window size: \(await tmuxSize())  cell: \(controller.cell)  status: \(controller.statusText)  warning: \(controller.warningText ?? "none")")
@@ -52,7 +61,7 @@ enum DebugProbe {
         }
 
         func snapshot(_ name: String) {
-            guard let w = NSApp.windows.first(where: { $0.contentView != nil }), let v = w.contentView else { return }
+            guard let w = workspaceWindow(), let v = w.contentView else { return }
             // Render the real, on-screen view tree (own-process content needs no screen-recording permission).
             guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
             v.cacheDisplay(in: v.bounds, to: rep)
@@ -97,7 +106,7 @@ enum DebugProbe {
         try? await Task.sleep(for: .seconds(2))
         snapshot("real-window-1")
         await dump("after connect")
-        guard let w = NSApp.windows.first(where: { $0.contentView != nil }) else { return }
+        guard let w = workspaceWindow() else { return }
         w.setContentSize(CGSize(width: 760, height: 460))
         try? await Task.sleep(for: .seconds(2))
         await dump("after shrinking window to 760x460")

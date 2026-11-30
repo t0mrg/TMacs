@@ -114,8 +114,15 @@ struct WorkspaceSnapshotTests {
         #expect(abs(pane.frame.height / cell.height - (pane.frame.height / cell.height).rounded()) < 0.001)
 
         // tmux was told our viewport size.
-        let sizeLine = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
-        let cols = Int(pane.frame.width / cell.width), rows = Int(pane.frame.height / cell.height)
+        // The layout change that follows the resize may still be in flight, so allow the view to catch up.
+        var sizeLine: [String] = [], cols = 0, rows = 0
+        for _ in 0..<50 {
+            sizeLine = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
+            let p = try #require(h.visiblePanes().first)
+            cols = Int(p.frame.width / cell.width); rows = Int(p.frame.height / cell.height)
+            if sizeLine.first == "\(cols)x\(rows)" { break }
+            await h.pump(0.1)
+        }
         #expect(sizeLine.first == "\(cols)x\(rows)", "tmux client size \(sizeLine) vs view \(cols)x\(rows)")
 
         let id = pane.terminal.id
