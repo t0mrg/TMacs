@@ -29,6 +29,7 @@ targets:
         # Placeholder bundle id; final id is an open decision (see SPECIFICATION D8).
         PRODUCT_BUNDLE_IDENTIFIER: com.tmacs.TMacs
         INFOPLIST_FILE: App/TMacs/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: App/TMacs/TMacs.entitlements
         GENERATE_INFOPLIST_FILE: NO
   TMacsTests:

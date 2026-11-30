@@ -85,6 +85,43 @@ struct IntegrationTests {
         #expect(cap.cursorY > 0)
     }
 
+    /// Runs a tmux command from a separate ssh connection, like a user at a shell prompt.
+    static func externalTmux(_ args: String) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-F", config, "tmacs-test", "tmux " + args]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try p.run(); p.waitUntilExit()
+    }
+
+    @Test @MainActor func windowKilledFromAnotherClientDisappears() async throws {
+        let sess = uniqueSession("tmacs-it-kill")
+        let (c, t) = try Self.connect(session: sess)
+        let model = TmuxSessionModel(client: c)
+        let runTask = Task { await model.run() }
+        defer { Task { await c.fire("kill-session -t \(sess)"); t.close(); runTask.cancel() } }
+        func wait(_ what: String, _ cond: @MainActor () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline, !cond() { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(cond(), "timed out waiting for \(what)")
+        }
+        try await wait("ready") { model.phase == .ready }
+        try await c.send("new-window -n two")
+        try await c.send("new-window -n three")
+        try await wait("three windows") { model.state.orderedWindows.count == 3 }
+        try await wait("names") { model.state.orderedWindows.contains { $0.name == "two" } }
+        let two = try #require(model.state.orderedWindows.first { $0.name == "two" })
+
+        try Self.externalTmux("kill-window -t \(two.id)")
+        try await wait("window two gone") { model.state.windows[two.id] == nil && model.state.orderedWindows.count == 2 }
+
+        // Killing the active window must also leave a valid active window.
+        let active = try #require(model.state.activeWindow)
+        try Self.externalTmux("kill-window -t \(active)")
+        try await wait("active gone") { model.state.windows[active] == nil && model.state.orderedWindows.count == 1 }
+        #expect(model.state.activeWindow == model.state.orderedWindows.first?.id)
+    }
+
     @Test func attachToMissingSessionEndsStream() async throws {
         let cmd = SSHCommand(host: "tmacs-test", sshConfigPath: Self.config, mode: .attach(session: "does-not-exist"))
         let t = try PTYTransport(executable: SSHCommand.executable, arguments: cmd.arguments())

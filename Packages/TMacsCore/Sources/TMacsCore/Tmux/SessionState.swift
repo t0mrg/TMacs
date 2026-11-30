@@ -105,7 +105,19 @@ public struct SessionState: Equatable, Sendable {
         case .exit(let reason):
             exited = true; exitReason = reason
 
-        case .output, .extendedOutput, .reply, .unlinkedWindowAdd, .unlinkedWindowClose, .unlinkedWindowRenamed,
+        case .unlinkedWindowClose(let w):
+            // tmux 2.x reports a window killed from the command line as `%unlinked-window-close` even when it
+            // belonged to this session (it is already unlinked when the notification is built). Window ids are
+            // global, so drop it if we hold it and let a refresh settle the truth.
+            guard windows[w] != nil else { break }
+            windows[w] = nil
+            if activeWindow == w { activeWindow = orderedWindows.first?.id }
+            return [.refreshWindows]
+
+        case .unlinkedWindowRenamed(let w, let name):
+            windows[w]?.name = name
+
+        case .output, .extendedOutput, .reply, .unlinkedWindowAdd,
              .sessionsChanged, .clientSessionChanged, .clientDetached, .paneModeChanged, .pause, .resume,
              .subscriptionChanged, .unknown:
             break

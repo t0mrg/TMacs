@@ -98,4 +98,15 @@ private let two = layout("80x24,0,0{40x24,0,0,0,39x24,41,0,1}")
         let c = PaneCapture(lines: ["$ ls", "file"], cursorX: 4, cursorY: 1, alternateScreen: false)
         #expect(String(decoding: c.terminalBytes, as: UTF8.self) == "\u{1B}[H\u{1B}[2J$ ls\r\nfile\u{1B}[2;5H")
     }
+
+    @Test func unlinkedWindowCloseRemovesOurWindow() {
+        // tmux 2.x: a window killed from the shell arrives as %unlinked-window-close.
+        var s = SessionState(sessionID: SessionID(0), name: "a")
+        s.apply(.layoutChange(WindowID(0), layout: one, visibleLayout: one, flags: "*"))
+        s.apply(.layoutChange(WindowID(1), layout: one, visibleLayout: one, flags: ""))
+        #expect(s.apply(.unlinkedWindowClose(WindowID(1))) == [.refreshWindows])
+        #expect(s.windows[WindowID(1)] == nil)
+        // A window we never had changes nothing.
+        #expect(s.apply(.unlinkedWindowClose(WindowID(9))).isEmpty)
+    }
 }

@@ -25,6 +25,10 @@ public final class WorkspaceController {
     /// Keep pane controls visible even without hover (used for snapshots; may become a preference).
     public var chromeAlwaysVisible = false
 
+    /// True between the tmux prefix key and the key after it.
+    public internal(set) var prefixPending = false
+    @ObservationIgnored var prefixHandler = PrefixKeyHandler()
+
     @ObservationIgnored private var terminals: [PaneID: PaneTerminal] = [:]
     @ObservationIgnored private var viewport: (cols: Int, rows: Int)?
     @ObservationIgnored private var sentViewport: (cols: Int, rows: Int)?
@@ -71,6 +75,7 @@ public final class WorkspaceController {
                 self.versionUnknown = true
                 await self.client.setCompatibility(legacy: true)
             }
+            await self.loadPrefixBindings()
         }
     }
 
@@ -79,6 +84,7 @@ public final class WorkspaceController {
         var parts: [String] = []
         if let v = tmuxVersion { parts.append("tmux \(v)") } else if versionUnknown { parts.append("tmux <3.2 (compat mode)") }
         if let c = sentCells { parts.append("\(c.cols)×\(c.rows)") }
+        if prefixPending { parts.insert("prefix…", at: 0) }
         return parts.joined(separator: " · ")
     }
 
@@ -101,7 +107,7 @@ public final class WorkspaceController {
         let t = PaneTerminal(id: pane)
         t.onInput = { [weak self] bytes in
             guard let self else { return }
-            Task { await self.client.sendInput(bytes, to: pane) }
+            self.handleInput(bytes, pane: pane)
         }
         terminals[pane] = t
         Task { [client] in
