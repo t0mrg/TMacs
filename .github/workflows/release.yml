@@ -1,0 +1,88 @@
+name: Release
+
+# Builds TMacs.app and a DMG. With the signing secrets configured (see docs/RELEASING.md) the app is signed with a
+# Developer ID certificate and notarized; without them an ad-hoc signed DMG is produced (it runs after
+# right-click > Open, but Gatekeeper will warn).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install tools
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen
+
+      - name: Import signing certificate
+        id: signing
+        env:
+          CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          if [ -z "$CERT_P12" ]; then echo "identity=-" >> "$GITHUB_OUTPUT"; echo "No signing secrets: ad-hoc signing"; exit 0; fi
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.+)"/\1/')
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          xcodebuild -project TMacs.xcodeproj -scheme TMacs -configuration Release \
+            -destination 'platform=macOS' -skipPackagePluginValidation \
+            -derivedDataPath build/dd \
+            CODE_SIGN_IDENTITY="$IDENTITY" CODE_SIGN_STYLE=Manual OTHER_CODE_SIGN_FLAGS="--timestamp" build
+          rm -rf build/TMacs.app
+          cp -R build/dd/Build/Products/Release/TMacs.app build/TMacs.app
+          codesign --verify --deep --strict build/TMacs.app
+
+      - name: Make DMG
+        run: scripts/make-dmg.sh build/TMacs.app build/TMacs.dmg
+
+      - name: Notarize and staple
+        if: steps.signing.outputs.identity != '-'
+        env:
+          APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+        run: |
+          xcrun notarytool submit build/TMacs.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple build/TMacs.dmg
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TMacs-dmg
+          path: build/TMacs.dmg
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ github.ref_name }}" >/dev/null 2>&1 || gh release create "${{ github.ref_name }}" --generate-notes
+          gh release upload "${{ github.ref_name }}" build/TMacs.dmg --clobber

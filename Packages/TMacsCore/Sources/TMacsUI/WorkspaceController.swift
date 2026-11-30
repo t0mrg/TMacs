@@ -254,7 +254,7 @@ public final class WorkspaceController {
         t.onBackpressure = { [weak self] pause in self?.setOutputPaused(pause, pane: pane) }
         terminals[pane] = t
         Task { [client] in
-            let capture = try? await client.capturePane(pane)
+            let capture = try? await client.capturePane(pane, history: min(Preferences.shared.scrollbackLines, 5000))
             t.finishRestore(with: capture)
         }
         return t
@@ -312,8 +312,19 @@ public final class WorkspaceController {
     public func selectWindow(_ id: WindowID) { run("select-window -t \(id)") }
     public func selectPane(_ id: PaneID) { run("select-pane -t \(id)") }
     public func newWindow() { run("new-window -c '#{pane_current_path}'") }
-    public func closeWindow(_ id: WindowID) { run("kill-window -t \(id)") }
-    public func closePane(_ id: PaneID) { run("kill-pane -t \(id)") }
+    public func closeWindow(_ id: WindowID) { if confirmClose("Close this tab?", "Its panes and running programs will be closed.") { run("kill-window -t \(id)") } }
+    public func closePane(_ id: PaneID) { if confirmClose("Close this pane?", "The program running in it will be closed.") { run("kill-pane -t \(id)") } }
+
+    /// Asks first when the "confirm before closing" preference is on.
+    private func confirmClose(_ title: String, _ detail: String) -> Bool {
+        guard Preferences.shared.confirmClose else { return true }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
     public func toggleZoom(_ id: PaneID) { run("resize-pane -Z -t \(id)") }
 
     /// `sideBySide`: new pane to the right (tmux `-h`); otherwise below (`-v`).

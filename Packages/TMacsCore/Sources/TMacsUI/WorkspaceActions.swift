@@ -110,11 +110,33 @@ public struct WorkspaceCommands: Commands {
 
     public init() {}
 
+    /// Sends a text-finder action down the responder chain; the focused terminal shows its find bar.
+    @MainActor static func find(_ action: NSTextFinder.Action) {
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
+    }
+
+    @MainActor static func showAbout() {
+        let credits = NSMutableAttributedString(
+            string: "A native macOS client for tmux over SSH, using tmux control mode.\n\nhttps://github.com/t0mrg/TMacs",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    }
+
     public var body: some Commands {
         // Replaces the system Close item: ⌘W closes the focused pane like a terminal would.
         CommandGroup(replacing: .saveItem) {
             Button("Close Pane") { workspace?.closeActivePane() }.keyboardShortcut("w").disabled(workspace == nil)
             Button("Close Tab") { workspace?.closeActiveWindow() }.keyboardShortcut("w", modifiers: [.command, .shift]).disabled(workspace == nil)
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Find…") { WorkspaceCommands.find(.showFindInterface) }.keyboardShortcut("f")
+            Button("Find Next") { WorkspaceCommands.find(.nextMatch) }.keyboardShortcut("g")
+            Button("Find Previous") { WorkspaceCommands.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .appInfo) {
+            Button("About TMacs") { WorkspaceCommands.showAbout() }
         }
         CommandMenu("Session") {
             Button("New Tab") { workspace?.newWindow() }.keyboardShortcut("t")

@@ -9,6 +9,7 @@ struct StatusOverlay: View {
     var controller: WorkspaceController
 
     var body: some View {
+        let _ = Preferences.shared.themeName
         Group {
             switch controller.connection {
             case .connected:
@@ -56,10 +57,10 @@ struct StatusOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, TabPalette.scheme)
     }
 
-    private var card: some View { RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.55)) }
+    private var card: some View { RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: Theme.tabBarBackground).opacity(0.92)) }
 }
 
 /// The whole workspace as one AppKit view: tab bar on top, pane canvas below, status overlay above the canvas.
@@ -104,8 +105,7 @@ public final class WorkspaceRootView: NSView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // The workspace is dark whatever the system appearance, so semantic colours resolve consistently.
-        window?.appearance = NSAppearance(named: .darkAqua)
-        window?.backgroundColor = Theme.background
+        applyTheme()
     }
 
     public override func layout() {
@@ -117,9 +117,20 @@ public final class WorkspaceRootView: NSView {
         overlayHost.frame = canvas.frame
     }
 
+    /// Window and layer colours for the active theme (the window appearance follows the theme's brightness).
+    private func applyTheme() {
+        layer?.backgroundColor = Theme.background.cgColor
+        window?.appearance = NSAppearance(named: Theme.scheme.isDark ? .darkAqua : .aqua)
+        window?.backgroundColor = Theme.background
+        canvas.applyTheme()
+    }
+
     /// Pushes model changes into the AppKit canvas (the SwiftUI parts observe the controller themselves).
     private func observe() {
         withObservationTracking {
+            _ = (Preferences.shared.themeName, Preferences.shared.fontName, Preferences.shared.fontSize)
+            applyTheme()
+            controller.updateCellSize(CellMetrics.measure())
             canvas.apply(state: controller.state)
             overlayHost.isHidden = controller.connection == .connected || (controller.phase == .ready && controller.connection == .connecting)
         } onChange: { [weak self] in

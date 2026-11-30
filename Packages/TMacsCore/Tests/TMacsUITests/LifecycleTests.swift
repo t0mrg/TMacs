@@ -7,7 +7,7 @@ import TMacsCore
 private typealias Harness = WorkspaceSnapshotTests.Harness
 
 @MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+@Suite(.serialized, .serialUI, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
 struct LifecycleTests {
     private func session(_ tag: String) -> String { "tmacs-life-\(tag)-" + String(UUID().uuidString.prefix(8)).lowercased() }
 
@@ -84,7 +84,7 @@ struct LifecycleTests {
 }
 
 @MainActor
-@Suite struct BackpressureTests {
+@Suite(.serialUI) struct BackpressureTests {
     @Test func slicesLargeInputAndSignalsPauseAndResume() async throws {
         _ = NSApplication.shared
         let t = PaneTerminal(id: PaneID(1))

@@ -1,0 +1,61 @@
+import AppKit
+import Observation
+
+/// User preferences, persisted in UserDefaults. Changing a value updates every open workspace immediately.
+@MainActor @Observable
+public final class Preferences {
+    public static let shared = Preferences(defaults: .standard)
+
+    public enum CursorShape: String, CaseIterable, Identifiable, Sendable {
+        case block, underline, bar
+        public var id: String { rawValue }
+    }
+
+    private let defaults: UserDefaults
+
+    public var themeName: String { didSet { save(themeName, "themeName"); push() } }
+    /// Font family; empty means the system monospaced font.
+    public var fontName: String { didSet { save(fontName, "fontName"); push() } }
+    public var fontSize: Double { didSet { save(fontSize, "fontSize"); push() } }
+    public var cursorShape: CursorShape { didSet { save(cursorShape.rawValue, "cursorShape") } }
+    public var cursorBlink: Bool { didSet { save(cursorBlink, "cursorBlink") } }
+    /// Lines of history each pane keeps in the app (in addition to tmux's own).
+    public var scrollbackLines: Int { didSet { save(scrollbackLines, "scrollbackLines") } }
+    public var optionAsMeta: Bool { didSet { save(optionAsMeta, "optionAsMeta") } }
+    public var confirmClose: Bool { didSet { save(confirmClose, "confirmClose") } }
+
+    public init(defaults: UserDefaults) {
+        self.defaults = defaults
+        themeName = defaults.string(forKey: "themeName") ?? TerminalTheme.tmacsDark.id
+        fontName = defaults.string(forKey: "fontName") ?? ""
+        let size = defaults.double(forKey: "fontSize")
+        fontSize = size >= 8 ? min(size, 36) : 13
+        cursorShape = CursorShape(rawValue: defaults.string(forKey: "cursorShape") ?? "") ?? .block
+        cursorBlink = defaults.object(forKey: "cursorBlink") as? Bool ?? true
+        let sb = defaults.integer(forKey: "scrollbackLines")
+        scrollbackLines = sb > 0 ? sb : 10_000
+        optionAsMeta = defaults.object(forKey: "optionAsMeta") as? Bool ?? true
+        confirmClose = defaults.object(forKey: "confirmClose") as? Bool ?? false
+        push()
+    }
+
+    public var theme: TerminalTheme { TerminalTheme.named(themeName) }
+
+    private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
+    private func push() { Theme.update(scheme: theme, fontName: fontName, fontSize: CGFloat(fontSize)) }
+
+    public func resetToDefaults() {
+        themeName = TerminalTheme.tmacsDark.id; fontName = ""; fontSize = 13
+        cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
+    }
+
+    /// Installed fixed-width font families (computed once; this walks every font).
+    public static let monospacedFamilies: [String] = {
+        let fm = NSFontManager.shared
+        return fm.availableFontFamilies.filter { family in
+            guard let member = fm.availableMembers(ofFontFamily: family)?.first, let name = member.first as? String,
+                  let font = NSFont(name: name, size: 12) else { return false }
+            return font.isFixedPitch
+        }
+    }()
+}

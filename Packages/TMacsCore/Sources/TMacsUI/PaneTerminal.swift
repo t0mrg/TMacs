@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftTerm
 import TMacsCore
 
@@ -21,8 +22,41 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
         view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), font: Theme.font)
         super.init()
         view.terminalDelegate = self
-        view.nativeBackgroundColor = Theme.background
-        view.nativeForegroundColor = Theme.foreground
+        applyAppearance()
+        observeAppearance()
+    }
+
+    /// Applies theme, font, cursor, scrollback and key handling from preferences.
+    func applyAppearance() {
+        let p = Preferences.shared
+        let t = p.theme
+        view.font = Theme.font
+        view.nativeBackgroundColor = t.backgroundColor
+        view.nativeForegroundColor = t.foregroundColor
+        view.installColors(t.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 0xff), green8: UInt16(($0 >> 8) & 0xff), blue8: UInt16($0 & 0xff)) })
+        view.optionAsMetaKey = p.optionAsMeta
+        view.changeScrollback(p.scrollbackLines)
+        switch (p.cursorShape, p.cursorBlink) {
+        case (.block, true): view.setCursorStyle(.blinkBlock)
+        case (.block, false): view.setCursorStyle(.steadyBlock)
+        case (.underline, true): view.setCursorStyle(.blinkUnderline)
+        case (.underline, false): view.setCursorStyle(.steadyUnderline)
+        case (.bar, true): view.setCursorStyle(.blinkBar)
+        case (.bar, false): view.setCursorStyle(.steadyBar)
+        }
+    }
+
+    private func observeAppearance() {
+        withObservationTracking {
+            let p = Preferences.shared
+            _ = (p.themeName, p.fontName, p.fontSize, p.cursorShape, p.cursorBlink, p.scrollbackLines, p.optionAsMeta)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.applyAppearance()
+                self.observeAppearance()
+            }
+        }
     }
 
     // Output is fed to the emulator in slices, one per main-queue turn, so a flood (`yes`, `cat bigfile`) cannot

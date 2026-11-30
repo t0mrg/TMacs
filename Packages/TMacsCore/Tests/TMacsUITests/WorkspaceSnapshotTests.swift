@@ -9,7 +9,7 @@ import TMacsCore
 /// and writes PNG snapshots (to TMACS_SNAPSHOT_DIR, default: temp dir) for visual inspection.
 /// Requires `Tests/Integration/sshd.sh start` and TMACS_TEST_SSH_CONFIG.
 @MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+@Suite(.serialized, .serialUI, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
 struct WorkspaceSnapshotTests {
     nonisolated static let config = ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] ?? ""
 

@@ -49,10 +49,14 @@ extension ControlClient {
     }
 
     /// Captures a pane's visible screen (with escape sequences) and cursor position.
-    public func capturePane(_ pane: PaneID) async throws -> PaneCapture {
+    /// With `history` > 0 the pane's scrollback (up to that many lines) is included before the visible screen,
+    /// so feeding the result into a terminal seeds its scrollback too. Alternate-screen apps have no history.
+    public func capturePane(_ pane: PaneID, history: Int = 0) async throws -> PaneCapture {
         let meta = try await send("display-message -p -t \(pane) '#{cursor_x}|#{cursor_y}|#{alternate_on}'").first ?? "0|0|0"
         let m = meta.split(separator: "|")
-        let lines = try await send("capture-pane -p -e -J -t \(pane)")
+        let alternate = m.count > 2 && m[2] == "1"
+        let start = history > 0 && !alternate ? " -S -\(history)" : ""
+        let lines = try await send("capture-pane -p -e -J\(start) -t \(pane)")
         return PaneCapture(lines: lines, cursorX: m.count > 0 ? Int(m[0]) ?? 0 : 0,
                            cursorY: m.count > 1 ? Int(m[1]) ?? 0 : 0, alternateScreen: m.count > 2 && m[2] == "1")
     }
