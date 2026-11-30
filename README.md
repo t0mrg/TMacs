@@ -19,6 +19,8 @@ Tabs for tmux windows, draggable panes, and a home screen of your SSH hosts: tmu
 brew install --cask t0mrg/tap/tmacs
 ```
 
+(If Homebrew says the tap is untrusted, run `brew trust t0mrg/tap` first.)
+
 **Or download** [TMacs.dmg](https://github.com/t0mrg/TMacs/releases/latest/download/TMacs.dmg), open it and drag TMacs to Applications.
 
 > **First launch.** TMacs is not yet signed with an Apple Developer ID, so macOS may say the app "can't be opened". The Homebrew cask clears this for you. If you installed from the DMG, either right-click TMacs.app and choose **Open**, or run:
