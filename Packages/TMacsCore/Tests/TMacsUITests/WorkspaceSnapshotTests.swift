@@ -16,7 +16,7 @@ struct WorkspaceSnapshotTests {
     @MainActor final class Harness {
         let controller: WorkspaceController
         let window: NSWindow
-        let host: NSHostingView<WorkspaceView>
+        let host: WorkspaceRootView
         let session: String
 
         init(session: String, size: CGSize = CGSize(width: 1000, height: 640)) throws {
@@ -24,11 +24,13 @@ struct WorkspaceSnapshotTests {
             self.session = session
             controller = try WorkspaceController.connect(host: "tmacs-test", session: session, sshConfigPath: WorkspaceSnapshotTests.config)
             controller.chromeAlwaysVisible = true
-            host = NSHostingView(rootView: WorkspaceView(controller: controller))
+            host = WorkspaceRootView(controller: controller)
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             window.contentView = host
             window.appearance = NSAppearance(named: .darkAqua)
             window.backgroundColor = Theme.background
+            window.setFrameOrigin(NSPoint(x: -30000, y: -30000))   // key (for event routing) but far outside any display
+            window.makeKeyAndOrderFront(nil)
         }
 
         /// Synchronous so it may call RunLoop.run (unavailable in async bodies): lets AppKit layout/draw happen.
@@ -49,7 +51,7 @@ struct WorkspaceSnapshotTests {
             return cond()
         }
 
-        var canvas: PaneCanvasView? { find(PaneCanvasView.self, in: host) }
+        var canvas: PaneCanvasView? { host.canvas }
 
         func find<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
             if let v = view as? V { return v }
@@ -172,21 +174,136 @@ struct WorkspaceSnapshotTests {
         #expect(await h.until("one window") { h.controller.state.orderedWindows.count == 1 })
     }
 
+    /// Window resize as the user does it: only the NSWindow changes size; nothing pokes the views.
     @Test func resizingTheWindowResizesTmux() async throws {
         let h = try Harness(session: "tmacs-ui-4-" + String(UUID().uuidString.prefix(8)).lowercased())
         defer { Task { await h.cleanup() } }
         #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        await h.pump(0.5)
         let before = try #require(h.visiblePanes().first).frame
-        let target = CGSize(width: min(700, before.width + 16 - 200), height: 420)
-        h.window.setContentSize(target)
-        h.host.frame = CGRect(origin: .zero, size: target)
-        h.host.needsLayout = true
-        h.host.layoutSubtreeIfNeeded()
+
+        h.window.setContentSize(CGSize(width: 700, height: 420))
+        h.window.layoutIfNeeded()
         let shrank = await h.until("smaller") { (h.visiblePanes().first?.frame.width ?? before.width) < before.width }
-        #expect(shrank, "before \(before), now \(String(describing: h.visiblePanes().first?.frame)), host \(h.host.frame), canvas \(String(describing: h.canvas?.frame)), viewport cells \(h.controller.cell)")
+        #expect(shrank, "before \(before), now \(String(describing: h.visiblePanes().first?.frame)), canvas \(String(describing: h.canvas?.frame))")
         let after = try #require(h.visiblePanes().first).frame
         let cell = h.controller.cell
-        let tmuxSize = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
-        #expect(tmuxSize.first == "\(Int(after.width / cell.width))x\(Int(after.height / cell.height))")
+        let wanted = "\(Int(after.width / cell.width))x\(Int(after.height / cell.height))"
+        #expect(await h.until("tmux follows") { true })
+        var tmuxSize = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
+        let deadline = Date().addingTimeInterval(8)
+        while tmuxSize.first != wanted, Date() < deadline {
+            await h.pump(0.2)
+            tmuxSize = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
+        }
+        #expect(tmuxSize.first == wanted, "tmux \(tmuxSize) vs view \(wanted)")
+
+        // And growing again.
+        h.window.setContentSize(CGSize(width: 1100, height: 700))
+        h.window.layoutIfNeeded()
+        #expect(await h.until("bigger") { (h.visiblePanes().first?.frame.width ?? 0) > after.width + 100 })
+    }
+
+    /// Typing as the user does it: key events go to the window and must reach the active pane.
+    @Test func typingReachesTheActivePane() async throws {
+        let h = try Harness(session: "tmacs-ui-5-" + String(UUID().uuidString.prefix(8)).lowercased())
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        await h.pump(0.5)
+        let pane = try #require(h.visiblePanes().first)
+
+        #expect(h.window.firstResponder === pane.terminal.view, "active pane's terminal should hold keyboard focus without a click; first responder is \(String(describing: h.window.firstResponder))")
+
+        h.type("echo typed-$((40+2))\r")
+        var found = false
+        let deadline = Date().addingTimeInterval(8)
+        while !found, Date() < deadline {
+            await h.pump(0.2)
+            let cap = try await h.controller.client.capturePane(pane.terminal.id)
+            found = cap.lines.contains { $0.contains("typed-42") && !$0.contains("echo") }
+        }
+        #expect(found, "typed command output never appeared in the pane")
+    }
+
+    /// After a split, keyboard focus must follow tmux's new active pane.
+    @Test func focusFollowsNewActivePane() async throws {
+        let h = try Harness(session: "tmacs-ui-6-" + String(UUID().uuidString.prefix(8)).lowercased())
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        h.controller.splitPane(try #require(h.visiblePanes().first).terminal.id, sideBySide: true)
+        #expect(await h.until("two panes") { h.visiblePanes().count == 2 })
+        await h.pump(0.5)
+        let active = try #require(h.controller.state.windows.values.first?.activePane)
+        let container = try #require(h.visiblePanes().first { $0.terminal.id == active })
+        #expect(h.window.firstResponder === container.terminal.view)
+    }
+
+    /// The connect form leaves a text field editor as first responder; typing must still reach the pane.
+    @Test func typingWorksEvenIfAStaleTextFieldHoldsFocus() async throws {
+        let h = try Harness(session: "tmacs-ui-8-" + String(UUID().uuidString.prefix(8)).lowercased())
+        defer { Task { await h.cleanup() } }
+        let stale = NSTextView(frame: CGRect(x: 0, y: 0, width: 50, height: 20))
+        h.window.contentView?.addSubview(stale)
+        h.window.makeFirstResponder(stale)
+        #expect(h.window.firstResponder === stale)
+        #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        await h.pump(0.5)
+        let pane = try #require(h.visiblePanes().first)
+        h.type("echo stale-$((50+5))\r")
+        var found = false
+        let deadline = Date().addingTimeInterval(8)
+        while !found, Date() < deadline {
+            await h.pump(0.2)
+            found = try await h.controller.client.capturePane(pane.terminal.id).lines.contains { $0.contains("stale-55") && !$0.contains("echo") }
+        }
+        #expect(found, "keystrokes were swallowed by the stale text field")
+    }
+
+    /// Layout of the root: tab bar at the very top, canvas directly below, nothing overlapping.
+    @Test func rootLayoutPutsTabBarAtTop() async throws {
+        let h = try Harness(session: "tmacs-ui-9-" + String(UUID().uuidString.prefix(8)).lowercased())
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        let tab = h.host.tabBarHost.frame, canvas = h.host.canvas.frame
+        #expect(tab.minY == 0 && tab.height == WorkspaceRootView.tabBarHeight && tab.width == h.host.bounds.width)
+        #expect(canvas.minY == tab.maxY && canvas.maxY == h.host.bounds.height)
+        #expect(!h.host.overlayHost.isHidden == false, "overlay should be hidden once ready")
+        #expect(h.window.appearance?.name == .darkAqua)
+    }
+
+    /// The tab bar must be legible whatever the system appearance is (semantic colours resolve per appearance).
+    @Test func tabBarIsLegibleInLightAppearance() async throws {
+        let h = try Harness(session: "tmacs-ui-7-" + String(UUID().uuidString.prefix(8)).lowercased())
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("ready") { h.controller.phase == .ready })
+        #expect(await h.until("tab") { !h.controller.state.orderedWindows.isEmpty })
+        for scheme in [ColorScheme.light, .dark] {
+            let r = ImageRenderer(content: TabBarView(controller: h.controller).frame(width: 600)
+                .environment(\.colorScheme, scheme)
+                .environment(\.layoutDirection, .leftToRight))
+            r.scale = 1
+            let cg = try #require(r.cgImage)
+            let rep = NSBitmapImageRep(cgImage: cg)
+            // Tab bar is dark; legible text/icons must be clearly lighter than that background.
+            var bright = 0
+            for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide {
+                if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.brightnessComponent > 0.55 { bright += 1 }
+            } }
+            #expect(bright > 40, "\(scheme): only \(bright) light pixels, tab text/controls are not legible on the dark bar")
+        }
+    }
+}
+
+extension WorkspaceSnapshotTests.Harness {
+    /// Delivers key events through the window, the way AppKit does for a real keypress.
+    func type(_ text: String) {
+        for ch in text {
+            let s = String(ch)
+            let code: UInt16 = ch == "\r" ? 36 : 0
+            guard let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, characters: s, charactersIgnoringModifiers: s,
+                                            isARepeat: false, keyCode: code) else { continue }
+            NSApp.sendEvent(ev)   // through local monitors, like a real keypress
+        }
     }
 }

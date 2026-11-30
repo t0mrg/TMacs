@@ -14,6 +14,14 @@ public final class WorkspaceController {
     public private(set) var cell: CGSize
     /// Window currently being renamed inline in the tab bar.
     public var renamingWindow: WindowID?
+    /// Version of the server's tmux, once known (nil until the first query answers, or if it could not be parsed).
+    public private(set) var tmuxVersion: TmuxVersion?
+    /// Raw text from `tmux -V`-style query when it could not be parsed (older tmux lacks `#{version}`).
+    public private(set) var versionUnknown = false
+    /// The last error tmux reported for a command we did not wait on (resize, typing, ...).
+    public private(set) var lastError: String?
+    /// Size last sent to tmux, in cells.
+    public private(set) var sentCells: (cols: Int, rows: Int)?
     /// Keep pane controls visible even without hover (used for snapshots; may become a preference).
     public var chromeAlwaysVisible = false
 
@@ -46,6 +54,32 @@ public final class WorkspaceController {
     public func start() {
         guard runTask == nil else { return }
         runTask = Task { [model] in await model.run() }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.client.setErrorHandler { [weak self] lines in
+                let text = lines.joined(separator: " ")
+                Task { @MainActor in self?.lastError = text }
+            }
+            for _ in 0..<300 where self.model.phase == .connecting { try? await Task.sleep(for: .milliseconds(100)) }
+            guard self.model.phase == .ready else { return }
+            // `#{version}` does not exist in older tmux and expands to an empty string.
+            if let v = try? await self.client.queryVersion() { self.tmuxVersion = v } else { self.versionUnknown = true }
+        }
+    }
+
+    /// One-line status for the tab bar: tmux version, size, problems.
+    public var statusText: String {
+        var parts: [String] = []
+        if let v = tmuxVersion { parts.append("tmux \(v)") }
+        if let c = sentCells { parts.append("\(c.cols)×\(c.rows)") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A problem worth showing prominently (unsupported tmux, failed commands).
+    public var warningText: String? {
+        if let v = tmuxVersion, !v.isSupported { return "tmux \(v) is older than \(TmuxVersion.minimumSupported): typing and resizing may not work" }
+        if versionUnknown { return "Could not read the server's tmux version (older than 3.2?): typing and resizing may not work" }
+        return lastError.map { "tmux: \($0)" }
     }
 
     public func disconnect() {
@@ -96,6 +130,7 @@ public final class WorkspaceController {
             guard !Task.isCancelled, let self, let v = self.viewport else { return }
             if let s = self.sentViewport, s == v { return }
             self.sentViewport = v
+            self.sentCells = v
             await self.client.resize(cols: v.cols, rows: v.rows)
         }
     }

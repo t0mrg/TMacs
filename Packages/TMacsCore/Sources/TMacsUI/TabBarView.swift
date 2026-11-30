@@ -4,9 +4,12 @@ import TMacsCore
 /// tmux windows as tabs: select, rename (double-click), close, add.
 struct TabBarView: View {
     var controller: WorkspaceController
+    /// Space reserved on the left for the window's traffic-light buttons (hidden title bar).
+    var leadingInset: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 4) {
+            Color.clear.frame(width: leadingInset, height: 1)
             ForEach(controller.state.orderedWindows) { window in
                 TabItem(window: window,
                         isActive: controller.state.activeWindow == window.id,
@@ -23,22 +26,35 @@ struct TabBarView: View {
             Button { controller.newWindow() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(TabPalette.dim)
                     .frame(width: 26, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("New Window")
             Spacer(minLength: 0)
-            Text(controller.state.name)
-                .font(.system(size: 11)).foregroundStyle(.tertiary)
-                .padding(.trailing, 8)
+            if let warning = controller.warningText {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11)).foregroundStyle(Color.orange).lineLimit(1).truncationMode(.tail)
+                    .help(warning).padding(.trailing, 8)
+            }
+            Text(([controller.state.name, controller.statusText].filter { !$0.isEmpty }).joined(separator: " · "))
+                .font(.system(size: 11)).foregroundStyle(TabPalette.faint).lineLimit(1)
+                .padding(.trailing, 10)
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
         .background(Color(nsColor: Theme.tabBarBackground))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
+        .environment(\.colorScheme, .dark)
     }
+}
+
+/// Explicit colours: the tab bar is dark in every system appearance, so semantic (.primary/.secondary) colours are not used.
+enum TabPalette {
+    static let text = Color(white: 0.93)
+    static let dim = Color(white: 0.62)
+    static let faint = Color(white: 0.45)
 }
 
 private struct TabItem: View {
@@ -59,11 +75,12 @@ private struct TabItem: View {
         HStack(spacing: 6) {
             Text("\(window.index + 1)")
                 .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(TabPalette.faint)
             if isRenaming {
                 TextField("", text: $draft)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(TabPalette.text)
                     .frame(width: 110)
                     .focused($fieldFocused)
                     .onSubmit { commitRename(draft) }
@@ -72,7 +89,7 @@ private struct TabItem: View {
             } else {
                 Text(window.name.isEmpty ? "window" : window.name)
                     .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                    .foregroundStyle(isActive ? TabPalette.text : TabPalette.dim)
                     .lineLimit(1)
                     .frame(maxWidth: 160)
             }
@@ -80,7 +97,7 @@ private struct TabItem: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(TabPalette.dim)
                     .frame(width: 16, height: 16)
                     .background(Circle().fill(Color.white.opacity(hovering ? 0.10 : 0)))
                     .contentShape(Circle())
