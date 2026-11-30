@@ -10,8 +10,9 @@ public struct TmuxVersion: Comparable, Equatable, Sendable, CustomStringConverti
         self.major = major; self.minor = minor; self.patch = patch; self.isNext = isNext
     }
 
-    /// Oldest version TMacs supports (control-mode features it relies on: `send-keys -H`, `pause-after`, formats).
-    public static let minimumSupported = TmuxVersion(major: 3, minor: 2)
+    /// Oldest version TMacs supports (older servers get a compatibility mode: `send-keys -l`, `refresh-client -C W,H`)
+    /// and newer features (`pause-after`, JSON layouts) are used only when the version allows.
+    public static let minimumSupported = TmuxVersion(major: 2, minor: 7)
 
     public var isSupported: Bool { self >= Self.minimumSupported }
 
@@ -39,4 +40,9 @@ public struct TmuxVersion: Comparable, Equatable, Sendable, CustomStringConverti
         let letter = patch > 0 ? String(UnicodeScalar(UInt8(96 + patch))) : ""
         return (isNext ? "next-" : "") + "\(major).\(minor)\(letter)"
     }
+}
+
+extension TmuxVersion {
+    /// tmux before 3.0 lacks `send-keys -H` and needs the compatibility command forms.
+    public var needsLegacyCommands: Bool { self < TmuxVersion(major: 3, minor: 0) }
 }

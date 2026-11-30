@@ -92,3 +92,13 @@ Epic E2 (parser hardening, command queue, layout parser, model), starting with #
 - Created labels (`epic`, `task`, `spike`, `E1`…`E8`) and issues #1–#50 on GitHub (8 epics, 42 tasks).
 - Added WORKPLAN.md with working agreements: branch per ticket, regular commits, PRs, self-merge unless human input is needed.
 - Next: E1 (#2 project skeleton, #3 CI, #4 spike).
+
+## 2026-11-30 - tmux 2.7 compatibility and tab bar overlap
+
+User report: on tmux 2.7 typing does nothing; the tab bar overlapped the first line of the top pane row.
+
+- **tmux < 3.0 input**: `send-keys -H` does not exist. `ControlClient` now has an input mode: `hex` (3.0+) or `legacy` (`send-keys -t %N -l -- "text"` for text, named keys such as `Enter`, `C-c`, `Escape`, `BSpace` for control bytes). Quoting for these uses `TmuxQuote.literal` (no `#` doubling, since `send-keys` does not format-expand). The controller picks legacy mode when `#{version}` is empty (tmux < 3.2 has no such format) or the version is below 3.0.
+- **Resize**: `refresh-client -C W,H` (tmux 2.x only knows the comma form; 3.x accepts both; integration tests pass on 3.8).
+- Minimum supported version lowered to 2.7; the "unknown version" warning is gone, replaced by `tmux <3.2 (compat mode)` in the status text.
+- **Not verified on a real tmux 2.7**: building 2.7 from source in this environment was refused by the sandbox classifier, so the legacy path is covered by unit tests of the generated commands only. Other 2.7 differences (e.g. `%layout-change` shape) are untested.
+- **Overlap**: the probe showed the hosted tab bar's safe-area top inset is 32 (hidden title bar), so its SwiftUI content was laid out 32pt lower and drew over the first pane row. Fixed with `safeAreaRegions = []`, `.ignoresSafeArea()`, and clipping the hosting views.

@@ -70,18 +70,67 @@ public actor ControlClient {
         transport.write(Array((command + "\n").utf8))
     }
 
-    /// Types bytes into a pane via `send-keys -H` (safe for arbitrary data, including control bytes).
+    /// How keyboard input is encoded. `send-keys -H` (hex) needs tmux 3.0+; older servers get `send-keys -l`
+    /// for text and named keys for control bytes.
+    public enum InputMode: Sendable { case hex, legacy }
+    private var inputMode: InputMode = .hex
+
+    /// Adapts command syntax to an old server (tmux < 3.0, or one whose version cannot be read).
+    public func setCompatibility(legacy: Bool) { inputMode = legacy ? .legacy : .hex }
+
+    /// Types bytes into a pane (safe for arbitrary data, including control bytes).
     public func sendInput(_ bytes: [UInt8], to pane: PaneID) {
-        var i = 0
-        while i < bytes.count {
-            let chunk = bytes[i..<min(i + Self.inputChunk, bytes.count)]
-            fire("send-keys -H -t \(pane) " + chunk.map { String(format: "%02x", $0) }.joined(separator: " "))
-            i += Self.inputChunk
+        switch inputMode {
+        case .hex:
+            var i = 0
+            while i < bytes.count {
+                let chunk = bytes[i..<min(i + Self.inputChunk, bytes.count)]
+                fire("send-keys -H -t \(pane) " + chunk.map { String(format: "%02x", $0) }.joined(separator: " "))
+                i += Self.inputChunk
+            }
+        case .legacy:
+            for command in Self.legacyInputCommands(bytes, pane: pane) { fire(command) }
         }
     }
 
+    /// Translates raw terminal input into `send-keys` commands understood by tmux 2.x.
+    static func legacyInputCommands(_ bytes: [UInt8], pane: PaneID) -> [String] {
+        var commands: [String] = []
+        var text: [UInt8] = []
+        func flushText() {
+            guard !text.isEmpty else { return }
+            commands.append("send-keys -t \(pane) -l -- \(TmuxQuote.literal(String(decoding: text, as: UTF8.self)))")
+            text.removeAll()
+        }
+        for b in bytes {
+            let key: String?
+            switch b {
+            case 0x0d, 0x0a: key = "Enter"
+            case 0x09: key = "Tab"
+            case 0x1b: key = "Escape"
+            case 0x7f: key = "BSpace"
+            case 0x00: key = "C-Space"
+            case 0x01...0x1a: key = "C-" + String(UnicodeScalar(b + 0x60))
+            case 0x1c: key = "C-\\"
+            case 0x1d: key = "C-]"
+            case 0x1e: key = "C-^"
+            case 0x1f: key = "C-_"
+            default: key = nil
+            }
+            if let key {
+                flushText()
+                commands.append("send-keys -t \(pane) \(TmuxQuote.literal(key))")
+            } else {
+                text.append(b)
+            }
+        }
+        flushText()
+        return commands
+    }
+
     public func resize(cols: Int, rows: Int) {
-        fire("refresh-client -C \(cols)x\(rows)")
+        // tmux 2.x only understands `W,H`; later versions accept it too.
+        fire("refresh-client -C \(cols),\(rows)")
     }
 
     public func queryVersion() async throws -> TmuxVersion? {
