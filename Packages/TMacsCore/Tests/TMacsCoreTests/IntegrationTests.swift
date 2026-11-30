@@ -41,6 +41,47 @@ struct IntegrationTests {
         #expect(seen.text.contains("spike-42"), "pane output was: \(seen.text)")
     }
 
+    @Test @MainActor func modelSyncsSplitsAndCapture() async throws {
+        let (c, t) = try Self.connect(session: "tmacs-it-model")
+        let model = TmuxSessionModel(client: c)
+        let runTask = Task { await model.run() }
+        defer { Task { await c.fire("kill-session -t tmacs-it-model"); t.close(); runTask.cancel() } }
+
+        func wait(_ what: String, _ cond: @MainActor () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline, !cond() { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(cond(), "timed out waiting for \(what)")
+        }
+
+        try await wait("ready") { model.phase == .ready }
+        #expect(model.state.name == "tmacs-it-model")
+        #expect(model.state.orderedWindows.count == 1)
+        let first = try #require(model.state.orderedWindows.first)
+        #expect(first.paneIDs.count == 1 && first.activePane == first.paneIDs.first)
+
+        try await c.send("split-window -h")
+        try await wait("two panes") { model.state.windows[first.id]?.paneIDs.count == 2 }
+        #expect(model.state.windows[first.id]?.layout?.root.rect.cols == 80)
+
+        try await c.send("new-window -n second")
+        try await wait("two windows") { model.state.orderedWindows.count == 2 }
+        #expect(model.state.orderedWindows.last?.name == "second")
+
+        try await c.send("rename-window -t \(model.state.orderedWindows.last!.id) renamed")
+        try await wait("rename") { model.state.orderedWindows.last?.name == "renamed" }
+
+        let pane = try #require(first.paneIDs.first)
+        await c.sendInput(Array("echo capture-$((6*7))\r".utf8), to: pane)
+        var cap = PaneCapture(lines: [], cursorX: 0, cursorY: 0, alternateScreen: false)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, !cap.lines.contains(where: { $0.contains("capture-42") }) {
+            try await Task.sleep(for: .milliseconds(100))
+            cap = try await c.capturePane(pane)
+        }
+        #expect(cap.lines.contains { $0.contains("capture-42") })
+        #expect(cap.cursorY > 0)
+    }
+
     @Test func attachToMissingSessionEndsStream() async throws {
         let cmd = SSHCommand(host: "tmacs-test", sshConfigPath: Self.config, mode: .attach(session: "does-not-exist"))
         let t = try PTYTransport(executable: SSHCommand.executable, arguments: cmd.arguments())

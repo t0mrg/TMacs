@@ -1,0 +1,27 @@
+%begin 1796047488 315 0
+%end 1796047488 315 0
+%session-changed $0 fx
+%output %0 \033[?1034h$ 
+%begin 1796047489 317 1
+%end 1796047489 317 1
+%output %0 printf
+%output %0  'plain \134033[1;31mred\134033[0m back\134\134slash \134000nul \134377hi\134n'
+%window-renamed @0 bash
+%begin 1796047489 318 1
+%end 1796047489 318 1
+%output %0 \015\012
+%output %0 plain \033[1;31mred\033[0m back\134slash \000nul ÿhi\015\012$ 
+%begin 1796047489 319 1
+%end 1796047489 319 1
+%output %0 printf '\134342\134202\134254 
+%output %0 euro, ta
+%output %0 b\134there\134n'
+%begin 1796047490 320 1
+%end 1796047490 320 1
+%output %0 \015\012
+%output %0 â‚¬ euro, tab\011here\015\012
+%output %0 $ 
+%begin 1796047490 321 1
+%0
+%end 1796047490 321 1
+%exit
