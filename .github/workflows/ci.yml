@@ -1,0 +1,30 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  build-test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          latest=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$latest"
+          swift --version
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Core package tests
+        working-directory: Packages/TMacsCore
+        run: swift test
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build and test app
+        run: |
+          xcodebuild -project TMacs.xcodeproj -scheme TMacs \
+            -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            test
