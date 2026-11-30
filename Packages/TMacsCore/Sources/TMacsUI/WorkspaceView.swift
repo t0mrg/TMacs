@@ -3,29 +3,56 @@ import Observation
 import SwiftUI
 import TMacsCore
 
-/// "Connecting…" / "Session ended" card shown over the canvas. Explicit colours (dark in every appearance).
+/// Connection status card shown over the canvas (connecting, reconnecting, ended, failed).
+/// Explicit colours: dark in every appearance.
 struct StatusOverlay: View {
     var controller: WorkspaceController
 
     var body: some View {
         Group {
-            switch controller.phase {
-            case .connecting:
-                VStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text("Connecting…").font(.callout).foregroundStyle(TabPalette.dim)
-                }
-                .padding(24).background(card)
-            case .disconnected:
-                VStack(spacing: 6) {
-                    Image(systemName: "bolt.horizontal.circle").font(.system(size: 28)).foregroundStyle(TabPalette.dim)
-                    Text(controller.state.exitReason.map { "Session ended: \($0)" } ?? "Disconnected")
-                        .font(.callout).foregroundStyle(TabPalette.text)
-                    Text("The tmux session keeps running on the server.").font(.caption).foregroundStyle(TabPalette.dim)
-                }
-                .padding(24).background(card)
-            case .ready:
+            switch controller.connection {
+            case .connected:
                 EmptyView()
+            case .connecting:
+                if controller.phase == .ready { EmptyView() } else {
+                    VStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting…").font(.callout).foregroundStyle(TabPalette.dim)
+                        Text("Password and host-key questions appear in a separate dialog.").font(.caption).foregroundStyle(TabPalette.dim)
+                    }
+                    .padding(24).background(card)
+                }
+            case .reconnecting(let attempt, let retryAt):
+                VStack(spacing: 8) {
+                    Image(systemName: "wifi.exclamationmark").font(.system(size: 28)).foregroundStyle(Color.orange)
+                    Text("Connection lost").font(.callout.weight(.semibold)).foregroundStyle(TabPalette.text)
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let left = max(0, Int(retryAt.timeIntervalSince(ctx.date).rounded(.up)))
+                        Text(left > 0 ? "Reconnecting in \(left)s (attempt \(attempt))" : "Reconnecting… (attempt \(attempt))")
+                            .font(.caption).foregroundStyle(TabPalette.dim)
+                    }
+                    Text("Your tmux session keeps running on the server.").font(.caption).foregroundStyle(TabPalette.dim)
+                    Button("Reconnect Now") { controller.reconnectNow() }.controlSize(.small)
+                }
+                .padding(24).background(card)
+            case .ended(let reason):
+                VStack(spacing: 8) {
+                    Image(systemName: "bolt.horizontal.circle").font(.system(size: 28)).foregroundStyle(TabPalette.dim)
+                    Text(reason.map { "Session ended: \($0)" } ?? "Session ended").font(.callout.weight(.semibold)).foregroundStyle(TabPalette.text)
+                    Text("It was closed or detached. If it still exists on the server you can reconnect to it.").font(.caption)
+                        .foregroundStyle(TabPalette.dim).multilineTextAlignment(.center)
+                    Button("Reconnect") { controller.reconnectNow() }.controlSize(.small)
+                }
+                .padding(24).background(card)
+            case .failed(let f):
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28)).foregroundStyle(Color.orange)
+                    Text(f.title).font(.callout.weight(.semibold)).foregroundStyle(TabPalette.text)
+                    Text(f.detail).font(.caption).foregroundStyle(TabPalette.dim).multilineTextAlignment(.center).textSelection(.enabled)
+                    if let hint = f.hint { Text(hint).font(.caption).foregroundStyle(TabPalette.dim).multilineTextAlignment(.center).textSelection(.enabled) }
+                    Button("Try Again") { controller.reconnectNow() }.controlSize(.small)
+                }
+                .padding(24).frame(maxWidth: 420).background(card)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,7 +121,7 @@ public final class WorkspaceRootView: NSView {
     private func observe() {
         withObservationTracking {
             canvas.apply(state: controller.state)
-            overlayHost.isHidden = controller.phase == .ready
+            overlayHost.isHidden = controller.connection == .connected || (controller.phase == .ready && controller.connection == .connecting)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }
