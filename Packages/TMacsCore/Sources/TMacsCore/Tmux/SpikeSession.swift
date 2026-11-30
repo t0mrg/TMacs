@@ -7,7 +7,7 @@ public final class SpikeSession: @unchecked Sendable {
     private let lock = NSLock()
     private var parser = ControlParser()
     private var pending: [@Sendable (Bool, [String]) -> Void] = []
-    private var pane: String?
+    private var pane: PaneID?
     /// tmux emits one unsolicited %begin/%end block for the attach command itself; swallow it.
     private var swallowedInitialReply = false
 
@@ -25,15 +25,17 @@ public final class SpikeSession: @unchecked Sendable {
         if let sshConfig { args += ["-F", sshConfig] }
         args += [host, "tmux", "-CC", "new-session", "-A", "-s", session]
         pty.onData = { [weak self] bytes in self?.handle(bytes) }
-        pty.onExit = { [weak self] code in self?.onExit?(code) }
+        pty.onExit = { [weak self] status in
+            if case .exited(let c) = status { self?.onExit?(c) } else { self?.onExit?(-1) }
+        }
         try pty.start(executable: "/usr/bin/ssh", arguments: args, cols: cols, rows: rows)
         sendCommand("refresh-client -C \(cols)x\(rows)")
         sendCommand("list-panes -F '#{pane_id}'") { [weak self] ok, lines in
-            guard let self, ok, let first = lines.first else { return }
+            guard let self, ok, let first = lines.first.flatMap({ PaneID($0) }) else { return }
             self.lock.lock(); self.pane = first; self.lock.unlock()
-            self.sendCommand("capture-pane -p -e -J -t \(first)") { ok, lines in
+            self.sendCommand("capture-pane -p -e -J -t \(first.description)") { ok, lines in
                 if ok { self.onPaneBytes?(Array(lines.joined(separator: "\r\n").utf8)) }
-                self.onReady?(first)
+                self.onReady?(first.description)
             }
         }
     }
@@ -48,13 +50,14 @@ public final class SpikeSession: @unchecked Sendable {
             case .output(let p, let data):
                 lock.lock(); let active = pane; lock.unlock()
                 if p == active { onPaneBytes?(data) }
-            case .reply(_, let ok, let lines):
+            case .reply(let reply):
+                let (ok, lines) = (reply.success, reply.lines)
                 lock.lock()
                 if !swallowedInitialReply { swallowedInitialReply = true; lock.unlock(); break }
                 let cb = pending.isEmpty ? nil : pending.removeFirst()
                 lock.unlock()
                 cb?(ok, lines)
-            case .notification: break
+            default: break
             }
         }
     }
@@ -70,7 +73,7 @@ public final class SpikeSession: @unchecked Sendable {
         lock.lock(); let p = pane; lock.unlock()
         guard let p, !bytes.isEmpty else { return }
         let hex = bytes.map { String(format: "%02x", $0) }.joined(separator: " ")
-        sendCommand("send-keys -H -t \(p) \(hex)")
+        sendCommand("send-keys -H -t \(p.description) \(hex)")
     }
 
     public func resize(cols: Int, rows: Int) {
