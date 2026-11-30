@@ -119,6 +119,17 @@ enum DebugProbe {
            let cap = try? await controller.client.capturePane(pane) {
             log("=== pane capture after typing:\n" + cap.lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n"))
         }
+        // Prefix key: Ctrl-B then c must create a window (via the server's key table), not type into the shell.
+        let before = controller.state.windows.count
+        func press(_ chars: String, ignoring: String, flags: NSEvent.ModifierFlags, code: UInt16) {
+            if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: ignoring,
+                                         isARepeat: false, keyCode: code) { NSApp.sendEvent(ev) }
+        }
+        press("\u{02}", ignoring: "b", flags: [.control], code: 11)
+        press("c", ignoring: "c", flags: [], code: 8)
+        try? await Task.sleep(for: .seconds(2))
+        log("=== prefix test: windows \(before) -> \(controller.state.windows.count) status: \(controller.statusText)")
         log("=== done")
         NSApp.terminate(nil)
     }
