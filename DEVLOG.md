@@ -2,6 +2,37 @@
 
 Newest entries first. Use this as project memory: record what was done, decisions, findings, and next steps.
 
+## 2026-11-30: E3 workspace UI
+Implemented #16-#21 in one PR (they are tightly coupled): new `TMacsUI` library target in the package (so it is testable with `swift test`), used by the app.
+
+### What exists
+- `PaneTerminal`: SwiftTerm view per tmux pane; output from `%output`, keystrokes via `send-keys -H`; initial screen restored from `capture-pane` (live output is held back until the capture is painted).
+- `WorkspaceController` (@MainActor @Observable): owns the `TmuxSessionModel`, the terminals, viewport sync and commands (select/new/close/rename window, split/close/zoom pane).
+- `PaneCanvasView` (AppKit): lays panes out on **tmux's own cell grid** (layout rects x measured cell size), draws tmux's one-cell gaps as dividers, hover chrome per pane (title, split right/down, zoom, close). Zoom uses the visible layout.
+- Size sync (#20): usable area / cell size = cols x rows, debounced 60 ms, sent with `refresh-client -C`. Verified against `#{window_width}x#{window_height}` in tmux.
+- `TabBarView` (SwiftUI): numbered tabs, active highlight, hover close, `+`, bell/activity dots, double-click inline rename, context menu.
+- App: temporary connect form (host alias + session) replaces the spike; `scripts/build-local-app.sh` builds an ad-hoc-signed Release `build/TMacs.app`.
+
+### Decisions
+- Pane chrome is a hover overlay, not a permanent title bar, so pane frames stay exactly on the cell grid (a permanent bar would break the tmux/UI size match). It also doubles as the drag handle for E7.
+- Cell size is measured from a real SwiftTerm view (`getOptimalFrameSize`) rather than re-deriving SwiftTerm's font maths.
+- Clicking a pane selects it in tmux via a local mouse-down monitor (SwiftTerm's `becomeFirstResponder` is not overridable outside its module).
+- tmux's command language is not shell: added `TmuxQuote.argument` (double quotes, escape `\ " $`, `#` -> `##`); verified by renaming a window to `it's "logs" $HOME #1`.
+
+### Testing without a screen
+`screencapture` and computer-use are unavailable on the dev VM, so UI tests run the real workspace against real tmux in an offscreen NSWindow, assert geometry (frames on the grid, no overlaps, tmux size == view cells, resize propagates, split/close/zoom/rename/new window) and write PNGs (`TMACS_SNAPSHOT_DIR`). Tab bar renders correctly via `ImageRenderer`. **Limitation:** AppKit bitmap capture shows SwiftTerm's default-background cells as white (SwiftTerm leaves them to the layer colour, which `cacheDisplay` ignores), so terminal background colour/appearance is NOT verified by snapshots; each pane container also has a dark layer as insurance. Needs a human look on a real Mac.
+
+### Test infrastructure fixes
+- The harness shared the machine's default tmux server and left sessions behind. Now isolated: sshd sets `TMUX_TMPDIR` to `Tests/Integration/.keys/tmux`, start/stop run `tmux kill-server` there, and every test session name is unique per run.
+- 85 tests (81 core incl. integration, 4 UI), stable over repeated runs.
+
+### Bug found by CI
+`TmuxSessionModel` could roll state back: a `list-windows` refresh still in flight when a `%window-renamed` arrived returned older data and overwrote the rename. Refreshes are now coalesced (one in flight) and an answer is discarded and re-asked if any event was applied since it was requested. Deterministic regression test: `ModelRaceTests` (verified to fail without the fix).
+
+### Known gaps / next
+- First-run host key and passphrase prompts are not handled (E6): the host must already be in known_hosts and log in without a prompt.
+- Pane focus ring, dividers are not yet draggable (E7), no keyboard shortcuts yet (E7 #44).
+
 ## 2026-11-30: E2 tmux control client
 Merged: #7 PTYProcess, #8 typed parser, #10 layout parser, #9 ControlClient actor, #13 version detection; #11 model, #12 sync, #14 fixtures in the final PR. 76 tests (unit, recorded-transcript replay, and integration against real tmux 3.8 via the user-space sshd; CI runs all of them).
 

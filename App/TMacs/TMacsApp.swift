@@ -1,5 +1,6 @@
 import SwiftUI
 import TMacsCore
+import TMacsUI
 
 @main
 struct TMacsApp: App {
@@ -7,49 +8,60 @@ struct TMacsApp: App {
         WindowGroup {
             ContentView()
         }
+        .windowStyle(.hiddenTitleBar)
     }
 }
 
-/// Spike UI (#4): type an ssh host alias (from ~/.ssh/config), connect, get one tmux pane.
-/// Replaced by the Home screen in E5.
+/// Temporary connect screen: type an ssh host alias (from ~/.ssh/config) and a tmux session name.
+/// Replaced by the Home screen and session picker in E5.
 struct ContentView: View {
-    @State private var host = ProcessInfo.processInfo.environment["TMACS_SPIKE_HOST"] ?? ""
-    @State private var session: SpikeSession?
-    @State private var status = "Not connected"
+    @State private var host = ProcessInfo.processInfo.environment["TMACS_HOST"] ?? ""
+    @State private var session = ProcessInfo.processInfo.environment["TMACS_SESSION"] ?? "main"
+    @State private var workspace: WorkspaceController?
+    @State private var error: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                TextField("ssh host alias", text: $host).textFieldStyle(.roundedBorder).frame(maxWidth: 240)
-                Button(session == nil ? "Connect" : "Disconnect") { toggle() }
-                    .disabled(host.isEmpty && session == nil)
-                Spacer()
-                Text(status).foregroundStyle(.secondary).font(.caption)
-            }
-            .padding(8)
-            Divider()
-            if let session {
-                SpikeTerminalView(session: session)
+        Group {
+            if let workspace {
+                WorkspaceView(controller: workspace)
+                    .navigationTitle(workspace.state.name.isEmpty ? "TMacs" : workspace.state.name)
             } else {
-                Text("TMacs spike: enter a host and connect").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                connectForm
             }
         }
         .frame(minWidth: 640, minHeight: 400)
         .task {
-            if ProcessInfo.processInfo.environment["TMACS_SPIKE_AUTOCONNECT"] != nil, !host.isEmpty { toggle() }
+            if ProcessInfo.processInfo.environment["TMACS_AUTOCONNECT"] != nil, !host.isEmpty { connect() }
         }
     }
 
-    private func toggle() {
-        if let s = session { s.disconnect(); session = nil; status = "Disconnected"; return }
-        let s = SpikeSession()
-        s.onExit = { code in DispatchQueue.main.async { status = "ssh exited (\(code))"; session = nil } }
-        s.onReady = { pane in DispatchQueue.main.async { status = "Connected, pane \(pane)" } }
+    private var connectForm: some View {
+        VStack(spacing: 14) {
+            Text("TMacs").font(.system(size: 28, weight: .bold, design: .rounded))
+            Text("Connect to a tmux session over SSH").foregroundStyle(.secondary)
+            VStack(spacing: 8) {
+                TextField("SSH host (alias from ~/.ssh/config)", text: $host)
+                TextField("tmux session name", text: $session)
+            }
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 320)
+            Button("Connect", action: connect)
+                .keyboardShortcut(.defaultAction)
+                .disabled(host.isEmpty || session.isEmpty)
+            Text("For now the host must already be in known_hosts and log in without a prompt (key via ssh-agent or Keychain). Password and host-key prompts arrive in a later release.")
+                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center).frame(width: 340)
+            if let error { Text(error).foregroundStyle(.red).font(.caption) }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func connect() {
         do {
-            // TMACS_SPIKE_SSH_CONFIG lets the spike target the test sshd without touching ~/.ssh.
-            try s.connect(host: host, sshConfig: ProcessInfo.processInfo.environment["TMACS_SPIKE_SSH_CONFIG"])
-            session = s; status = "Connecting…"
-        } catch { status = "Failed: \(error)" }
+            // TMACS_SSH_CONFIG lets a developer point at a different ssh config (e.g. the test sshd).
+            workspace = try WorkspaceController.connect(host: host, session: session,
+                                                        sshConfigPath: ProcessInfo.processInfo.environment["TMACS_SSH_CONFIG"])
+            error = nil
+        } catch { self.error = "\(error)" }
     }
 }

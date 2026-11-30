@@ -21,6 +21,9 @@ targets:
     sources: [App/TMacs]
     dependencies:
       - package: TMacsCore
+        product: TMacsCore
+      - package: TMacsCore
+        product: TMacsUI
     settings:
       base:
         # Placeholder bundle id; final id is an open decision (see SPECIFICATION D8).

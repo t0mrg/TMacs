@@ -14,9 +14,10 @@ struct IntegrationTests {
     }
 
     @Test func versionAndListPanes() async throws {
-        let (c, t) = try Self.connect(session: "tmacs-it-ver")
+        let sess = uniqueSession("tmacs-it-ver")
+        let (c, t) = try Self.connect(session: sess)
         await c.start()
-        defer { Task { await c.fire("kill-session -t tmacs-it-ver"); t.close() } }
+        defer { Task { await c.fire("kill-session -t \(sess)"); t.close() } }
         let v = try #require(try await c.queryVersion())
         #expect(v.isSupported, "tmux \(v)")
         let panes = try await c.send("list-panes -F '#{pane_id}'")
@@ -24,10 +25,11 @@ struct IntegrationTests {
     }
 
     @Test func inputRoundTripAndErrorReply() async throws {
-        let (c, t) = try Self.connect(session: "tmacs-it-io")
+        let sess = uniqueSession("tmacs-it-io")
+        let (c, t) = try Self.connect(session: sess)
         let events = c.events
         await c.start()
-        defer { Task { await c.fire("kill-session -t tmacs-it-io"); t.close() } }
+        defer { Task { await c.fire("kill-session -t \(sess)"); t.close() } }
         let pane = try #require(try await c.send("list-panes -F '#{pane_id}'").first.flatMap { PaneID($0) })
 
         await #expect(throws: TmuxError.self) { try await c.send("no-such-command") }
@@ -42,10 +44,11 @@ struct IntegrationTests {
     }
 
     @Test @MainActor func modelSyncsSplitsAndCapture() async throws {
-        let (c, t) = try Self.connect(session: "tmacs-it-model")
+        let sess = uniqueSession("tmacs-it-model")
+        let (c, t) = try Self.connect(session: sess)
         let model = TmuxSessionModel(client: c)
         let runTask = Task { await model.run() }
-        defer { Task { await c.fire("kill-session -t tmacs-it-model"); t.close(); runTask.cancel() } }
+        defer { Task { await c.fire("kill-session -t \(sess)"); t.close(); runTask.cancel() } }
 
         func wait(_ what: String, _ cond: @MainActor () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(10)
@@ -54,7 +57,7 @@ struct IntegrationTests {
         }
 
         try await wait("ready") { model.phase == .ready }
-        #expect(model.state.name == "tmacs-it-model")
+        #expect(model.state.name == sess)
         #expect(model.state.orderedWindows.count == 1)
         let first = try #require(model.state.orderedWindows.first)
         #expect(first.paneIDs.count == 1 && first.activePane == first.paneIDs.first)
@@ -65,7 +68,7 @@ struct IntegrationTests {
 
         try await c.send("new-window -n second")
         try await wait("two windows") { model.state.orderedWindows.count == 2 }
-        #expect(model.state.orderedWindows.last?.name == "second")
+        try await wait("second named") { model.state.orderedWindows.last?.name == "second" }
 
         try await c.send("rename-window -t \(model.state.orderedWindows.last!.id) renamed")
         try await wait("rename") { model.state.orderedWindows.last?.name == "renamed" }
@@ -92,6 +95,9 @@ struct IntegrationTests {
         #expect(await c.isConnected == false)
     }
 }
+
+/// Unique per run so a session left behind by an earlier run can never be re-attached.
+func uniqueSession(_ base: String) -> String { base + "-" + String(UUID().uuidString.prefix(8)).lowercased() }
 
 final class Box: @unchecked Sendable {
     private let l = NSLock(); private var b: [UInt8] = []
