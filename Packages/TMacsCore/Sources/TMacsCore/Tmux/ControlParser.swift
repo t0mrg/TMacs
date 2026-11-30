@@ -4,6 +4,9 @@ import Foundation
 public struct CommandReply: Equatable, Sendable {
     public var time: Int
     public var number: Int
+    /// `%begin` flags: 1 when the reply answers a command sent by this client, 0 for tmux-originated
+    /// blocks (e.g. the one emitted for the attach command itself).
+    public var flags: Int
     public var success: Bool
     public var lines: [String]
 }
@@ -43,7 +46,7 @@ public enum ControlEvent: Equatable, Sendable {
 /// Incremental line parser for the control-mode stream. Feed arbitrary byte chunks.
 public struct ControlParser: Sendable {
     private var buffer: [UInt8] = []
-    private var block: (time: Int, number: Int, lines: [String])?
+    private var block: (time: Int, number: Int, flags: Int, lines: [String])?
 
     public init() {}
 
@@ -71,7 +74,7 @@ public struct ControlParser: Sendable {
         if let b = block {
             if line.starts(with: Array("%end ".utf8)) || line.starts(with: Array("%error ".utf8)) {
                 block = nil
-                return .reply(CommandReply(time: b.time, number: b.number,
+                return .reply(CommandReply(time: b.time, number: b.number, flags: b.flags,
                                            success: line.starts(with: Array("%end ".utf8)), lines: b.lines))
             }
             block!.lines.append(String(decoding: line, as: UTF8.self))
@@ -99,7 +102,8 @@ public struct ControlParser: Sendable {
             return .extendedOutput(pane: pane, ageMs: age, data: Self.decodeOctal(Array(restBytes[r.upperBound...])))
         case "begin":
             let p = String(decoding: restBytes, as: UTF8.self).split(separator: " ")
-            block = (time: p.first.flatMap { Int($0) } ?? 0, number: p.count > 1 ? Int(p[1]) ?? -1 : -1, lines: [])
+            block = (time: p.first.flatMap { Int($0) } ?? 0, number: p.count > 1 ? Int(p[1]) ?? -1 : -1,
+                     flags: p.count > 2 ? Int(p[2]) ?? 0 : 0, lines: [])
             return nil
         default: break
         }

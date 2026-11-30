@@ -38,16 +38,16 @@ import Testing
 
     @Test func parsesReplyBlock() {
         let ev = parse("%begin 1700000000 7 1\n%0\n%1\n%end 1700000000 7 1\n")
-        #expect(ev == [.reply(CommandReply(time: 1700000000, number: 7, success: true, lines: ["%0", "%1"]))])
+        #expect(ev == [.reply(CommandReply(time: 1700000000, number: 7, flags: 1, success: true, lines: ["%0", "%1"]))])
     }
 
     @Test func parsesErrorReply() {
         let ev = parse("%begin 1 2 1\nbad thing\n%error 1 2 1\n")
-        #expect(ev == [.reply(CommandReply(time: 1, number: 2, success: false, lines: ["bad thing"]))])
+        #expect(ev == [.reply(CommandReply(time: 1, number: 2, flags: 1, success: false, lines: ["bad thing"]))])
     }
 
     @Test func emptyReplyBlock() {
-        #expect(parse("%begin 5 1 0\n%end 5 1 0\n") == [.reply(CommandReply(time: 5, number: 1, success: true, lines: []))])
+        #expect(parse("%begin 5 1 0\n%end 5 1 0\n") == [.reply(CommandReply(time: 5, number: 1, flags: 0, success: true, lines: []))])
     }
 
     @Test func stripsDCSPrefixAndIgnoresTerminator() {
