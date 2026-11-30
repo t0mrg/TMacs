@@ -48,6 +48,14 @@ public struct SSHKeys: Sendable {
         return (p.terminationStatus, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
     }
 
+    /// `run` for async code: the blocking wait happens on a dispatch thread, never on a Swift-concurrency pool thread
+    /// (blocked pool threads can starve work the child process itself depends on, e.g. the askpass server).
+    public static func runAsync(_ exe: String, _ args: [String], environment: [String: String] = [:]) async -> (status: Int32, out: String, err: String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: run(exe, args, environment: environment)) }
+        }
+    }
+
     /// Fingerprints of keys currently loaded in ssh-agent (empty if there is no agent).
     public func agentFingerprints() -> Set<String> {
         let r = Self.run("/usr/bin/ssh-add", ["-l"], environment: environment)

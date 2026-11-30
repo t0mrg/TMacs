@@ -11,12 +11,8 @@ private typealias Harness = WorkspaceSnapshotTests.Harness
 struct LifecycleTests {
     private func session(_ tag: String) -> String { "tmacs-life-\(tag)-" + String(UUID().uuidString.prefix(8)).lowercased() }
 
-    private func externalTmux(_ args: String) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-F", WorkspaceSnapshotTests.config, "tmacs-test", "tmux " + args]
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+    private func externalTmux(_ args: String) async throws {
+        _ = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", WorkspaceSnapshotTests.config, "tmacs-test", "tmux " + args])
     }
 
     private func capture(_ h: Harness) async -> String {
@@ -53,7 +49,7 @@ struct LifecycleTests {
         let h = try Harness(session: name)
         defer { Task { await h.cleanup() } }
         #expect(await h.until("connected") { h.controller.connection == .connected })
-        try externalTmux("kill-session -t \(name)")
+        try await externalTmux("kill-session -t \(name)")
         #expect(await h.until("ended") { if case .ended = h.controller.connection { true } else { false } })
         h.controller.reconnectNow()
         #expect(await h.until("recreated", timeout: 20) { h.controller.connection == .connected && h.visiblePanes().count == 1 })
