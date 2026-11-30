@@ -18,7 +18,7 @@ E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8. E2 and E4 are independent a
 - #2 Xcode project skeleton (macOS 15+, Swift 6)
 - #3 GitHub Actions CI
 - #4 Spike: ssh pty + tmux -CC rendering one pane
-- #5 Integration test harness (sshd + tmux container)
+- #5 Integration test harness (user-space sshd + tmux; no Docker)
 
 ### E2 tmux control client (#6)
 - #7 PTYProcess transport
