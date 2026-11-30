@@ -22,12 +22,19 @@ jobs:
           sw_vers
       - name: Start integration sshd
         run: Tests/Integration/sshd.sh start
+      # `script` gives the test run a pty so its output is line-buffered: if something hangs, the log shows what.
       - name: Core package tests (incl. integration)
-        timeout-minutes: 10
+        timeout-minutes: 6
         working-directory: Packages/TMacsCore
         env:
           TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
-        run: swift test
+        run: script -q /dev/null swift test --filter TMacsCoreTests
+      - name: UI tests (incl. integration)
+        timeout-minutes: 8
+        working-directory: Packages/TMacsCore
+        env:
+          TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
+        run: script -q /dev/null swift test --filter TMacsUITests
       - name: Stop integration sshd
         if: always()
         run: Tests/Integration/sshd.sh stop
