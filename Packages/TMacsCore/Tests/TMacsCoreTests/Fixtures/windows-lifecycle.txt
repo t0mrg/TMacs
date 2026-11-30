@@ -1,0 +1,29 @@
+%begin 1796047483 315 0
+%end 1796047483 315 0
+%session-changed $0 fx
+%output %0 \033[?1034h$ 
+%begin 1796047483 317 1
+%end 1796047483 317 1
+%session-window-changed $0 @1
+%window-add @1
+%output %1 \033[?1034h$ 
+%window-renamed @0 bash
+%begin 1796047483 318 1
+%end 1796047483 318 1
+%session-window-changed $0 @2
+%window-add @2
+%output %2 \033[?1034h$ 
+%begin 1796047484 319 1
+%end 1796047484 319 1
+%window-renamed @1 renamed
+%begin 1796047484 320 1
+%end 1796047484 320 1
+%session-window-changed $0 @0
+%begin 1796047484 321 1
+%end 1796047484 321 1
+%window-close @2
+%begin 1796047485 322 1
+@0 0 bash *
+@1 1 renamed -
+%end 1796047485 322 1
+%exit
