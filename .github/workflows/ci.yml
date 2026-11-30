@@ -7,6 +7,7 @@ on:
 jobs:
   build-test:
     runs-on: macos-26
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Select newest Xcode
@@ -15,10 +16,14 @@ jobs:
           sudo xcode-select -s "$latest"
           swift --version
       - name: Install XcodeGen and tmux
-        run: brew install xcodegen tmux
+        run: |
+          brew install xcodegen tmux
+          tmux -V
+          sw_vers
       - name: Start integration sshd
         run: Tests/Integration/sshd.sh start
       - name: Core package tests (incl. integration)
+        timeout-minutes: 10
         working-directory: Packages/TMacsCore
         env:
           TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
@@ -29,6 +34,7 @@ jobs:
       - name: Generate project
         run: xcodegen generate
       - name: Build and test app
+        timeout-minutes: 10
         run: |
           xcodebuild -project TMacs.xcodeproj -scheme TMacs \
             -destination 'platform=macOS' \
