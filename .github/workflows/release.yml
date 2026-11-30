@@ -54,7 +54,7 @@ jobs:
         run: |
           xcodebuild -project TMacs.xcodeproj -scheme TMacs -configuration Release \
             -destination 'platform=macOS' -skipPackagePluginValidation \
-            -derivedDataPath build/dd \
+            -derivedDataPath build/dd ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="$IDENTITY" CODE_SIGN_STYLE=Manual OTHER_CODE_SIGN_FLAGS="--timestamp" build
           rm -rf build/TMacs.app
           cp -R build/dd/Build/Products/Release/TMacs.app build/TMacs.app
