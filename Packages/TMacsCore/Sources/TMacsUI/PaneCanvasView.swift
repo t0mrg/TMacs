@@ -65,7 +65,15 @@ final class PaneCanvasView: NSView {
         positionPanes()
     }
 
+    private var seenGeneration = 0
+
     @MainActor func apply(state: SessionState) {
+        // A new tmux connection replaced the old one: its terminals are gone, so drop their views too.
+        if controller.generation != seenGeneration {
+            seenGeneration = controller.generation
+            for c in containers.values { c.removeFromSuperview() }
+            containers.removeAll()
+        }
         lastState = state
         controller.pruneTerminals()
         positionPanes()

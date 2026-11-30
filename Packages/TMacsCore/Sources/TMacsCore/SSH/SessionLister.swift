@@ -33,9 +33,16 @@ public struct SSHProbe: Sendable {
     /// Directory for ControlMaster sockets. Kept short: unix socket paths are limited to about 104 bytes.
     public var controlDirectory: String
     public var connectTimeout: Int
+    /// When true ssh may ask for passwords, passphrases and host-key decisions (through `environment`'s askpass);
+    /// otherwise it runs in BatchMode and fails instead of asking.
+    public var interactive: Bool
+    /// Extra environment for ssh, normally from `AskpassServer.environment(context:)`.
+    public var environment: [String: String]
 
     public init(sshConfigPath: String? = nil, tmuxPath: String = "tmux",
-                controlDirectory: String = NSHomeDirectory() + "/.tmacs/cm", connectTimeout: Int = 10) {
+                controlDirectory: String = NSHomeDirectory() + "/.tmacs/cm", connectTimeout: Int = 10,
+                interactive: Bool = false, environment: [String: String] = [:]) {
+        self.interactive = interactive; self.environment = environment
         self.sshConfigPath = sshConfigPath; self.tmuxPath = tmuxPath
         self.controlDirectory = controlDirectory; self.connectTimeout = connectTimeout
     }
@@ -49,7 +56,8 @@ public struct SSHProbe: Sendable {
     }
 
     func arguments(host: String, overrides: [String], remote: String) -> [String] {
-        var args = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=\(connectTimeout)", "-o", "StrictHostKeyChecking=yes"]
+        var args = ["-o", "ConnectTimeout=\(connectTimeout)"]
+        if !interactive { args += ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"] }
         if let sshConfigPath { args += ["-F", sshConfigPath] }
         args += controlOptions(master: true) + overrides
         args += ["--", host, remote]
@@ -76,7 +84,8 @@ public struct SSHProbe: Sendable {
         prepareControlDirectory()
         let remote = "\(SSHCommand.shellQuote(tmuxPath)) list-sessions -F \(SSHCommand.shellQuote(Self.format))"
         let args = arguments(host: host, overrides: overrides, remote: remote)
-        let result = await Task.detached { SSHKeys.run(SSHCommand.executable, args) }.value
+        let env = environment.merging(environment.isEmpty ? [:] : ["TMACS_ASKPASS_CONTEXT": host]) { _, new in new }
+        let result = await Task.detached { SSHKeys.run(SSHCommand.executable, args, environment: env) }.value
         return Self.interpret(status: result.status, stdout: result.out, stderr: result.err)
     }
 

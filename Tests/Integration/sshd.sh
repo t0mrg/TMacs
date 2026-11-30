@@ -11,7 +11,9 @@ setup() {
   mkdir -p "$KEYS" "$KEYS/tmux"; chmod 700 "$KEYS" "$KEYS/tmux"
   [ -f "$KEYS/host_ed25519" ]   || ssh-keygen -q -t ed25519 -N "" -f "$KEYS/host_ed25519" -C tmacs-test-host
   [ -f "$KEYS/client_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$KEYS/client_ed25519" -C tmacs-test-client
-  cp "$KEYS/client_ed25519.pub" "$KEYS/authorized_keys"; chmod 600 "$KEYS/authorized_keys"
+  # A second key protected by the passphrase "tmacs-test-pass", for the askpass tests.
+  [ -f "$KEYS/client_pass_ed25519" ] || ssh-keygen -q -t ed25519 -N "tmacs-test-pass" -f "$KEYS/client_pass_ed25519" -C tmacs-test-pass
+  cat "$KEYS/client_ed25519.pub" "$KEYS/client_pass_ed25519.pub" > "$KEYS/authorized_keys"; chmod 600 "$KEYS/authorized_keys"
   cat > "$KEYS/sshd_config" <<CFG
 Port $PORT
 ListenAddress 127.0.0.1
@@ -36,6 +38,27 @@ Host tmacs-test
   IdentitiesOnly yes
   UserKnownHostsFile $KEYS/known_hosts
   StrictHostKeyChecking accept-new
+
+# Needs the key's passphrase (askpass tests).
+Host tmacs-test-pass
+  HostName 127.0.0.1
+  Port $PORT
+  User $(id -un)
+  IdentityFile $KEYS/client_pass_ed25519
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $KEYS/known_hosts
+  StrictHostKeyChecking accept-new
+
+# Unknown host key every time the file is removed (host-key prompt tests).
+Host tmacs-test-ask
+  HostName 127.0.0.1
+  Port $PORT
+  User $(id -un)
+  IdentityFile $KEYS/client_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile $KEYS/known_hosts_ask
+  StrictHostKeyChecking ask
 CFG
 }
 

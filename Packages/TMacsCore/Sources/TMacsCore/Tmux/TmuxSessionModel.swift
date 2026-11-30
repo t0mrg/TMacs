@@ -10,6 +10,8 @@ public final class TmuxSessionModel {
     public private(set) var state = SessionState()
     public private(set) var phase: Phase = .connecting
     public private(set) var syncError: String?
+    /// True once the initial sync succeeded (the connection was usable at some point).
+    public private(set) var didSync = false
 
     @ObservationIgnored public var onPaneOutput: (@MainActor (PaneID, [UInt8]) -> Void)?
     @ObservationIgnored public let client: ControlClient
@@ -29,6 +31,7 @@ public final class TmuxSessionModel {
         do {
             state = try await client.fetchSessionState()
             phase = .ready
+            didSync = true
         } catch {
             syncError = "\(error)"
         }

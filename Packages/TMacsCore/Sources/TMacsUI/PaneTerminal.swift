@@ -25,9 +25,53 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
         view.nativeForegroundColor = Theme.foreground
     }
 
+    // Output is fed to the emulator in slices, one per main-queue turn, so a flood (`yes`, `cat bigfile`) cannot
+    // freeze the UI. If the backlog grows large, the controller asks tmux to pause this pane until it drains.
+    static let sliceBytes = 64 * 1024
+    var highWater = 1 << 20
+    var lowWater = 128 << 10
+    private var queue: [[UInt8]] = []
+    private var queuedBytes = 0
+    private var draining = false
+    private var pausedAtServer = false
+    /// Called with true when tmux should stop sending this pane's output, false when it may resume.
+    var onBackpressure: ((Bool) -> Void)?
+    var backlog: Int { queuedBytes }
+
     /// Live output from tmux.
     func receive(_ bytes: [UInt8]) {
-        if restoring { held.append(bytes) } else { view.feed(byteArray: bytes[...]) }
+        if restoring { held.append(bytes) } else { enqueue(bytes) }
+    }
+
+    private func enqueue(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        queue.append(bytes)
+        queuedBytes += bytes.count
+        if queuedBytes > highWater, !pausedAtServer { pausedAtServer = true; onBackpressure?(true) }
+        scheduleDrain()
+    }
+
+    private func scheduleDrain() {
+        guard !draining else { return }
+        draining = true
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.drainSlice() } }
+    }
+
+    private func drainSlice() {
+        draining = false
+        var budget = Self.sliceBytes
+        while budget > 0, !queue.isEmpty {
+            var chunk = queue.removeFirst()
+            if chunk.count > budget {
+                queue.insert(Array(chunk[budget...]), at: 0)
+                chunk = Array(chunk[..<budget])
+            }
+            budget -= chunk.count
+            queuedBytes -= chunk.count
+            view.feed(byteArray: chunk[...])
+        }
+        if pausedAtServer, queuedBytes < lowWater { pausedAtServer = false; onBackpressure?(false) }
+        if !queue.isEmpty { scheduleDrain() }
     }
 
     /// Paints the captured screen, then replays anything that arrived meanwhile.
@@ -35,7 +79,7 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
         guard restoring else { return }
         restoring = false
         if let capture { view.feed(byteArray: capture.terminalBytes[...]) }
-        for chunk in held { view.feed(byteArray: chunk[...]) }
+        for chunk in held { enqueue(chunk) }
         held.removeAll()
     }
 

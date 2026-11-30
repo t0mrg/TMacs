@@ -21,6 +21,9 @@ public final class AppModel {
     public let metadataStore: HostMetadataStore
     public let keyStore: SSHKeys
     public let probe: SSHProbe
+    /// Lets ssh ask for passwords, passphrases and host-key decisions via native dialogs.
+    public let askpass: AskpassServer
+    private let askpassCoordinator: AskpassCoordinator
     /// Overrides for development: `TMACS_SSH_CONFIG` (alternative ssh config, also passed to ssh with -F)
     /// and `TMACS_SUPPORT_DIR` (where hosts.json lives).
     public let sshConfigOverride: String?
@@ -34,9 +37,18 @@ public final class AppModel {
             metadataStore = HostMetadataStore()
         }
         keyStore = SSHKeys()
-        probe = SSHProbe(sshConfigPath: sshConfigOverride, controlDirectory: environment["TMACS_CONTROL_DIR"] ?? NSHomeDirectory() + "/.tmacs/cm")
+        let coordinator = AskpassCoordinator()
+        askpassCoordinator = coordinator
+        askpass = AskpassServer { request in await MainActor.run { coordinator.handle(request) } }
+        try? askpass.start()
+        // Listing sessions and Test Connection may need to authenticate, so they go through askpass.
+        probe = SSHProbe(sshConfigPath: sshConfigOverride, controlDirectory: environment["TMACS_CONTROL_DIR"] ?? NSHomeDirectory() + "/.tmacs/cm",
+                         interactive: true, environment: askpass.environment(context: ""))
         reload()
     }
+
+    /// ssh environment for an interactive workspace connection to `host`.
+    public func sshEnvironment(for host: String) -> [String: String] { askpass.environment(context: host) }
 
     public func reload() {
         do {

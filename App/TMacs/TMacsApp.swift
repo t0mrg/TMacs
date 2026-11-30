@@ -66,7 +66,8 @@ struct WorkspaceWindow: View {
             do {
                 let c = try WorkspaceController.connect(host: request.host, session: request.session,
                                                         sshConfigPath: model.sshConfigOverride,
-                                                        extraSSHOptions: model.probe.controlOptions(master: false))
+                                                        extraSSHOptions: model.probe.controlOptions(master: false),
+                                                        environment: model.sshEnvironment(for: request.host))
                 workspace = c
                 DebugProbe.controller = c
             } catch { self.error = "\(error)" }
