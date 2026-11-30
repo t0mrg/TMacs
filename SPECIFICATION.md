@@ -87,10 +87,12 @@ TMacsCore (local Swift package)
 ## 7. Testing
 
 - Unit: parser, octal decoding, layout parse/checksum, ssh_config round-trip (golden files), recorded transcripts.
-- Integration: local sshd + tmux container driven by XCTest.
+- Integration: user-space sshd + tmux (`Tests/Integration/sshd.sh`; no Docker) driven by Swift Testing, enabled by `TMACS_TEST_SSH_CONFIG`.
 - UI: XCUITest smoke flows (add host, list sessions, open, split, close).
 
 ## 8. Risks and open questions
+
+- Remote PATH: non-interactive ssh may not find `tmux`; needs a per-host tmux path setting and a clear error (DEVLOG finding 3).
 
 - tmux version differences; alternate-screen and scrollback restore after reattach.
 - Native scrollback vs tmux copy mode (proposal: native scrollback seeded by `capture-pane -S -`).
