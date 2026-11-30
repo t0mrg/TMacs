@@ -1,6 +1,19 @@
 import SwiftUI
 import TMacsCore
 
+/// Frames (in the tab bar's own coordinate space) of everything in the bar that handles clicks. The rest of the bar
+/// belongs to the window: dragging it moves the window, double-clicking it zooms the window.
+struct HitFramesKey: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+extension View {
+    func reportsHitFrame() -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: HitFramesKey.self, value: [g.frame(in: .named("tabbar"))]) })
+    }
+}
+
 /// tmux windows as tabs: select, rename (double-click), close, add.
 struct TabBarView: View {
     var controller: WorkspaceController
@@ -25,6 +38,7 @@ struct TabBarView: View {
                         },
                         cancelRename: { controller.renamingWindow = nil },
                         isDropTarget: dropTarget == window.id)
+                    .reportsHitFrame()
                     .onDrag {
                         controller.draggingWindow = window.id
                         return NSItemProvider(object: "tmacs-window:\(window.id)" as NSString)
@@ -40,6 +54,7 @@ struct TabBarView: View {
             }
             .buttonStyle(.plain)
             .help("New Window")
+            .reportsHitFrame()
             Spacer(minLength: 0)
             if let warning = controller.warningText {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -52,6 +67,10 @@ struct TabBarView: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 34)
+        .coordinateSpace(name: "tabbar")
+        .onPreferenceChange(HitFramesKey.self) { frames in
+            MainActor.assumeIsolated { controller.tabBarHitFrames = frames }
+        }
         .background(Color(nsColor: Theme.tabBarBackground))
         .overlay(alignment: .bottom) { Rectangle().fill(TabPalette.text.opacity(0.08)).frame(height: 1) }
         .environment(\.colorScheme, TabPalette.scheme)

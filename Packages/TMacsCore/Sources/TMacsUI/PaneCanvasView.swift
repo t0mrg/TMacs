@@ -18,7 +18,7 @@ final class PaneCanvasView: NSView {
         self.controller = controller
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.background.cgColor
+        // Gaps between panes are painted in draw(); the panes paint themselves (so translucency is not applied twice).
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -69,7 +69,6 @@ final class PaneCanvasView: NSView {
 
     /// Re-colours the canvas and every pane container for the active theme.
     @MainActor func applyTheme() {
-        layer?.backgroundColor = Theme.background.cgColor
         for c in containers.values { c.applyTheme() }
         needsDisplay = true
     }
@@ -281,8 +280,12 @@ final class PaneCanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // Fill only the gaps: bounds minus the panes (even-odd), so a translucent background is not painted twice.
+        let gaps = NSBezierPath(rect: bounds)
+        for c in containers.values where !c.isHidden { gaps.appendRect(c.frame) }
+        gaps.windingRule = .evenOdd
         Theme.background.setFill()
-        dirtyRect.fill()
+        gaps.fill()
         let cell = MainActor.assumeIsolated { controller.cell }
         Theme.divider.setFill()
         for d in dividers {

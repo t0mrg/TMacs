@@ -60,18 +60,26 @@ public enum Theme {
     nonisolated(unsafe) private static var _scheme = TerminalTheme.tmacsDark
     nonisolated(unsafe) private static var _fontName = ""
     nonisolated(unsafe) private static var _fontSize: CGFloat = 13
+    nonisolated(unsafe) private static var _opacity: CGFloat = 1
+    nonisolated(unsafe) private static var _blur = true
 
     public static var scheme: TerminalTheme { lock.withLock { _scheme } }
 
-    static func update(scheme: TerminalTheme, fontName: String, fontSize: CGFloat) {
-        lock.withLock { _scheme = scheme; _fontName = fontName; _fontSize = fontSize }
+    static func update(scheme: TerminalTheme, fontName: String, fontSize: CGFloat, opacity: CGFloat, blur: Bool) {
+        lock.withLock { _scheme = scheme; _fontName = fontName; _fontSize = fontSize; _opacity = opacity; _blur = blur }
     }
 
-    public static var background: NSColor { scheme.backgroundColor }
+    /// Window background opacity (1 = opaque). Below 1 the window is see-through, blurred if `blur` is on.
+    public static var opacity: CGFloat { lock.withLock { _opacity } }
+    public static var blur: Bool { lock.withLock { _blur } }
+    public static var isTranslucent: Bool { opacity < 0.999 }
+
+    /// Theme background including the window opacity (what terminals and bars paint).
+    public static var background: NSColor { scheme.backgroundColor.withAlphaComponent(opacity) }
     public static var foreground: NSColor { scheme.foregroundColor }
     public static var divider: NSColor { scheme.dividerColor }
     public static let accent = NSColor.controlAccentColor
-    public static var tabBarBackground: NSColor { scheme.tabBarColor }
+    public static var tabBarBackground: NSColor { scheme.tabBarColor.withAlphaComponent(opacity) }
 
     /// The terminal font: the chosen family, or the system monospaced font.
     public static var font: NSFont {

@@ -21,6 +21,10 @@ public final class Preferences {
     public var cursorBlink: Bool { didSet { save(cursorBlink, "cursorBlink") } }
     /// Lines of history each pane keeps in the app (in addition to tmux's own).
     public var scrollbackLines: Int { didSet { save(scrollbackLines, "scrollbackLines") } }
+    /// Window background opacity, 0.3...1. Below 1 the window is translucent.
+    public var windowOpacity: Double { didSet { save(windowOpacity, "windowOpacity"); push() } }
+    /// Blur what is behind a translucent window.
+    public var windowBlur: Bool { didSet { save(windowBlur, "windowBlur"); push() } }
     public var optionAsMeta: Bool { didSet { save(optionAsMeta, "optionAsMeta") } }
     public var confirmClose: Bool { didSet { save(confirmClose, "confirmClose") } }
 
@@ -34,6 +38,9 @@ public final class Preferences {
         cursorBlink = defaults.object(forKey: "cursorBlink") as? Bool ?? true
         let sb = defaults.integer(forKey: "scrollbackLines")
         scrollbackLines = sb > 0 ? sb : 10_000
+        let op = defaults.object(forKey: "windowOpacity") as? Double ?? 1
+        windowOpacity = min(1, max(0.3, op))
+        windowBlur = defaults.object(forKey: "windowBlur") as? Bool ?? true
         optionAsMeta = defaults.object(forKey: "optionAsMeta") as? Bool ?? true
         confirmClose = defaults.object(forKey: "confirmClose") as? Bool ?? false
         push()
@@ -42,11 +49,11 @@ public final class Preferences {
     public var theme: TerminalTheme { TerminalTheme.named(themeName) }
 
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
-    private func push() { Theme.update(scheme: theme, fontName: fontName, fontSize: CGFloat(fontSize)) }
+    private func push() { Theme.update(scheme: theme, fontName: fontName, fontSize: CGFloat(fontSize), opacity: CGFloat(windowOpacity), blur: windowBlur) }
 
     public func resetToDefaults() {
         themeName = TerminalTheme.tmacsDark.id; fontName = ""; fontSize = 13
-        cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
+        windowOpacity = 1; windowBlur = true; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
     }
 
     /// Installed fixed-width font families (computed once; this walks every font).

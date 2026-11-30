@@ -36,6 +36,8 @@ public final class WorkspaceController {
     /// Window being dragged in the tab bar (drag payload is just a marker).
     public var draggingWindow: WindowID?
     @ObservationIgnored var resizeDrag = ResizeDrag()
+    /// Clickable regions of the tab bar (tabs, + button), so the rest of the bar can act as the window's title bar.
+    @ObservationIgnored var tabBarHitFrames: [CGRect] = []
     @ObservationIgnored private var superviseTask: Task<Void, Never>?
     @ObservationIgnored private var transport: (any ControlTransport)?
     @ObservationIgnored private var factory: ConnectionFactory?
@@ -306,7 +308,14 @@ public final class WorkspaceController {
     // MARK: Commands
 
     func run(_ command: String) {
-        Task { [client] in try? await client.send(command) }
+        Task { [weak self, client] in
+            do { _ = try await client.send(command) } catch { self?.reportError(error) }
+        }
+    }
+
+    /// Shows a tmux error in the tab bar's warning area.
+    func reportError(_ error: Error) {
+        if case TmuxError.commandFailed(let lines) = error { lastError = lines.joined(separator: " ") } else { lastError = "\(error)" }
     }
 
     public func selectWindow(_ id: WindowID) { run("select-window -t \(id)") }

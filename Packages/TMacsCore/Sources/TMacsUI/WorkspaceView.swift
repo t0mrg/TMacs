@@ -73,8 +73,10 @@ public final class WorkspaceRootView: NSView {
     public static let trafficLightInset: CGFloat = 78
 
     let controller: WorkspaceController
-    let tabBarHost: NSHostingView<TabBarView>
+    let tabBarHost: TabBarHostingView
     let dragStrip = WindowDragView()
+    /// Blurs what is behind a translucent window.
+    let blurView = NSVisualEffectView()
     let canvas: PaneCanvasView
     let overlayHost: NSHostingView<StatusOverlay>
 
@@ -82,7 +84,8 @@ public final class WorkspaceRootView: NSView {
 
     public init(controller: WorkspaceController, leadingInset: CGFloat = trafficLightInset) {
         self.controller = controller
-        tabBarHost = NSHostingView(rootView: TabBarView(controller: controller, leadingInset: leadingInset))
+        tabBarHost = TabBarHostingView(rootView: TabBarView(controller: controller, leadingInset: leadingInset))
+        tabBarHost.interactiveFrames = { [weak controller] in MainActor.assumeIsolated { controller?.tabBarHitFrames ?? [] } }
         canvas = PaneCanvasView(controller: controller)
         overlayHost = NSHostingView(rootView: StatusOverlay(controller: controller))
         super.init(frame: .zero)
@@ -93,6 +96,11 @@ public final class WorkspaceRootView: NSView {
         for host in [tabBarHost, overlayHost] as [NSView] { host.clipsToBounds = true }
         tabBarHost.safeAreaRegions = []
         overlayHost.safeAreaRegions = []
+        blurView.material = .hudWindow
+        blurView.blendingMode = .behindWindow
+        blurView.state = .active
+        blurView.isHidden = true
+        addSubview(blurView)
         addSubview(dragStrip)          // behind the tab bar: empty tab-bar space drags the window
         addSubview(canvas)
         addSubview(tabBarHost)
@@ -105,12 +113,17 @@ public final class WorkspaceRootView: NSView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // The workspace is dark whatever the system appearance, so semantic colours resolve consistently.
+        // Tabs must be draggable: the window must not treat a drag on its background as a window move.
+        window?.isMovableByWindowBackground = false
         applyTheme()
     }
 
     public override func layout() {
         super.layout()
+        // SwiftUI may turn this back on for its windows; tabs need drags to reach them, not move the window.
+        if window?.isMovableByWindowBackground == true { window?.isMovableByWindowBackground = false }
         let h = Self.tabBarHeight
+        blurView.frame = bounds
         tabBarHost.frame = CGRect(x: 0, y: 0, width: bounds.width, height: h)
         dragStrip.frame = tabBarHost.frame
         canvas.frame = CGRect(x: 0, y: h, width: bounds.width, height: max(0, bounds.height - h))
@@ -119,16 +132,22 @@ public final class WorkspaceRootView: NSView {
 
     /// Window and layer colours for the active theme (the window appearance follows the theme's brightness).
     private func applyTheme() {
-        layer?.backgroundColor = Theme.background.cgColor
+        let translucent = Theme.isTranslucent
+        layer?.backgroundColor = NSColor.clear.cgColor
         window?.appearance = NSAppearance(named: Theme.scheme.isDark ? .darkAqua : .aqua)
-        window?.backgroundColor = Theme.background
+        // A translucent window must not be opaque, and its background is clear (the blur view or the desktop shows through).
+        window?.isOpaque = !translucent
+        window?.backgroundColor = translucent ? .clear : Theme.scheme.backgroundColor
+        blurView.isHidden = !(translucent && Theme.blur)
+        // With an opaque window the backdrop is the theme colour itself.
+        layer?.backgroundColor = (translucent ? NSColor.clear : Theme.scheme.backgroundColor).cgColor
         canvas.applyTheme()
     }
 
     /// Pushes model changes into the AppKit canvas (the SwiftUI parts observe the controller themselves).
     private func observe() {
         withObservationTracking {
-            _ = (Preferences.shared.themeName, Preferences.shared.fontName, Preferences.shared.fontSize)
+            _ = (Preferences.shared.themeName, Preferences.shared.fontName, Preferences.shared.fontSize, Preferences.shared.windowOpacity, Preferences.shared.windowBlur)
             applyTheme()
             controller.updateCellSize(CellMetrics.measure())
             canvas.apply(state: controller.state)
@@ -139,9 +158,43 @@ public final class WorkspaceRootView: NSView {
     }
 }
 
-/// Plain view that lets a mouse-down move the window (drag area behind the tab bar).
+/// The bar's background acts as the window's title bar: drag to move, double-click to zoom (or minimise / nothing,
+/// following the system setting).
 final class WindowDragView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    enum DoubleClickAction: Equatable { case zoom, minimize, none }
+
+    static func doubleClickAction(for setting: String?) -> DoubleClickAction {
+        switch setting { case "Minimize": .minimize; case "None": .none; default: .zoom }
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            switch Self.doubleClickAction(for: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")) {
+            case .zoom: window?.zoom(nil)
+            case .minimize: window?.miniaturize(nil)
+            case .none: break
+            }
+        } else {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+/// Passes clicks outside the tabs through to the drag strip behind it.
+final class TabBarHostingView: NSHostingView<TabBarView> {
+    var interactiveFrames: () -> [CGRect] = { [] }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let p = convert(point, from: superview)
+        guard interactiveFrames().contains(where: { $0.insetBy(dx: -2, dy: -2).contains(p) }) else { return nil }
+        return super.hitTest(point)
+    }
+
+    required init(rootView: TabBarView) { super.init(rootView: rootView) }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
 /// SwiftUI entry point: hosts a whole tmux session.
