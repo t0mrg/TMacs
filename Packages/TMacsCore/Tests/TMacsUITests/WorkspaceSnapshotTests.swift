@@ -186,6 +186,8 @@ struct WorkspaceSnapshotTests {
         let h = try Harness(session: "tmacs-ui-4-" + String(UUID().uuidString.prefix(8)).lowercased())
         defer { Task { await h.cleanup() } }
         #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        // On a slow machine tmux may still be at its initial 80x24 layout; wait for the first resize to land.
+        #expect(await h.until("filled the window", timeout: 20) { (h.visiblePanes().first?.frame.width ?? 0) > 900 })
         await h.pump(0.5)
         let before = try #require(h.visiblePanes().first).frame
 
