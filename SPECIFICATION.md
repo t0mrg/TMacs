@@ -28,7 +28,7 @@ Non-goals (v1)
 | D5 | **Each tmux session opens in its own macOS window**; tmux windows are tabs inside it. | 2026-11-30 |
 | D6 | Hosts live in `~/.ssh/config`; app-only metadata in `~/Library/Application Support/TMacs/hosts.json`. | 2026-11-30 |
 | D7 | Distribution: Developer ID signed and notarized, hardened runtime, no App Sandbox. | 2026-11-30 |
-| D8 | Project name TMacs. Repo: github.com/t0mrg/TMacs. Bundle id TBD (open). | 2026-11-30 |
+| D8 | Project name TMacs. Repo: github.com/t0mrg/TMacs. Bundle id `io.github.t0mrg.TMacs` (no owned domain; changed from the `com.tmacs.TMacs` placeholder before the first release). | 2026-11-30 |
 
 ## 3. Architecture
 
@@ -97,4 +97,4 @@ TMacsCore (local Swift package)
 - tmux version differences; alternate-screen and scrollback restore after reattach.
 - Native scrollback vs tmux copy mode (proposal: native scrollback seeded by `capture-pane -S -`).
 - Askpass design and FIDO/hardware keys.
-- Open: bundle identifier; whether to restore windows on relaunch.
+- Open: whether to restore windows on relaunch.

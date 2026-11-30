@@ -85,7 +85,7 @@ public struct SSHProbe: Sendable {
         let remote = "\(SSHCommand.shellQuote(tmuxPath)) list-sessions -F \(SSHCommand.shellQuote(Self.format))"
         let args = arguments(host: host, overrides: overrides, remote: remote)
         let env = environment.merging(environment.isEmpty ? [:] : ["TMACS_ASKPASS_CONTEXT": host]) { _, new in new }
-        let result = await Task.detached { SSHKeys.run(SSHCommand.executable, args, environment: env) }.value
+        let result = await SSHKeys.runAsync(SSHCommand.executable, args, environment: env)
         return Self.interpret(status: result.status, stdout: result.out, stderr: result.err)
     }
 

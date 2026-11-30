@@ -86,12 +86,8 @@ struct IntegrationTests {
     }
 
     /// Runs a tmux command from a separate ssh connection, like a user at a shell prompt.
-    static func externalTmux(_ args: String) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-F", config, "tmacs-test", "tmux " + args]
-        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+    static func externalTmux(_ args: String) async throws {
+        _ = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", config, "tmacs-test", "tmux " + args])
     }
 
     @Test @MainActor func windowKilledFromAnotherClientDisappears() async throws {
@@ -112,12 +108,12 @@ struct IntegrationTests {
         try await wait("names") { model.state.orderedWindows.contains { $0.name == "two" } }
         let two = try #require(model.state.orderedWindows.first { $0.name == "two" })
 
-        try Self.externalTmux("kill-window -t \(two.id)")
+        try await Self.externalTmux("kill-window -t \(two.id)")
         try await wait("window two gone") { model.state.windows[two.id] == nil && model.state.orderedWindows.count == 2 }
 
         // Killing the active window must also leave a valid active window.
         let active = try #require(model.state.activeWindow)
-        try Self.externalTmux("kill-window -t \(active)")
+        try await Self.externalTmux("kill-window -t \(active)")
         try await wait("active gone") { model.state.windows[active] == nil && model.state.orderedWindows.count == 1 }
         #expect(model.state.activeWindow == model.state.orderedWindows.first?.id)
     }
@@ -173,8 +169,8 @@ struct ProbeIntegrationTests {
         let dir = "/tmp/tmacs-cm-" + String(UUID().uuidString.prefix(6))
         let probe = SSHProbe(sshConfigPath: cfg, controlDirectory: dir)
         let name = uniqueSession("tmacs-it-list")
-        try IntegrationTests.externalTmux("new-session -d -s \(name)")
-        defer { try? IntegrationTests.externalTmux("kill-session -t \(name)") }
+        try await IntegrationTests.externalTmux("new-session -d -s \(name)")
+        defer { Task { try? await IntegrationTests.externalTmux("kill-session -t \(name)") } }
         let result = await probe.listSessions(host: "tmacs-test")
         let found = try #require(result.sessions.first { $0.name == name })
         #expect(found.windows == 1 && !found.isAttached)
@@ -182,6 +178,6 @@ struct ProbeIntegrationTests {
         #expect((await probe.listSessions(host: "tmacs-test")).sessions.contains { $0.name == name })
         let bad = await SSHProbe(sshConfigPath: cfg, controlDirectory: dir, connectTimeout: 3).listSessions(host: "tmacs-test", overrides: ["-o", "Port=1"])
         #expect(!bad.isReachable)
-        _ = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "-o", "ControlPath=\(dir)/%C", "-O", "exit", "tmacs-test"])
+        _ = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "-o", "ControlPath=\(dir)/%C", "-O", "exit", "tmacs-test"])
     }
 }

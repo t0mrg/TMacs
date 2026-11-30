@@ -25,18 +25,19 @@ private func shortDir() -> String {
         try server.start()
         defer { server.stop() }
 
-        func run(prompt: String, mode: String?) -> (Int32, String) {
+        func run(prompt: String, mode: String?) async -> (Int32, String) {
             var env = server.environment(context: "myhost")
             if let mode { env["SSH_ASKPASS_PROMPT"] = mode }
-            return { let r = SSHKeys.run(server.scriptPath, [prompt], environment: env); return (r.status, r.out) }()
+            let r = await SSHKeys.runAsync(server.scriptPath, [prompt], environment: env)
+            return (r.status, r.out)
         }
-        let (status, out) = run(prompt: "Enter passphrase for key '/x/id': ", mode: nil)
+        let (status, out) = await run(prompt: "Enter passphrase for key '/x/id': ", mode: nil)
         #expect(status == 0 && out == "s3cr3t ünï €\n")
-        let (cs, _) = run(prompt: "Are you sure you want to continue connecting (yes/no/[fingerprint])? ", mode: nil)
+        let (cs, _) = await run(prompt: "Are you sure you want to continue connecting (yes/no/[fingerprint])? ", mode: nil)
         #expect(cs != 0)   // handler cancelled
         #expect(rec.requests.map(\.kind) == [.secret, .confirm])
         #expect(rec.requests[0].context == "myhost" && rec.requests[0].prompt == "Enter passphrase for key '/x/id': ")
-        let (ms, _) = run(prompt: "continue?", mode: "confirm")
+        let (ms, _) = await run(prompt: "continue?", mode: "confirm")
         #expect(ms != 0 && rec.requests.last?.kind == .confirm)
     }
 
@@ -58,14 +59,14 @@ private func shortDir() -> String {
         }
         try server.start()
         defer { server.stop() }
-        let r = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "tmacs-test-pass", "echo", "hello-askpass"], environment: server.environment(context: "tmacs-test-pass"))
+        let r = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "tmacs-test-pass", "echo", "hello-askpass"], environment: server.environment(context: "tmacs-test-pass"))
         #expect(r.status == 0 && r.out.contains("hello-askpass"), "stderr: \(r.err)")
         #expect(rec.requests.first?.kind == .secret && rec.requests.first?.prompt.contains("passphrase") == true)
 
         // A wrong passphrase fails cleanly, and cancelling fails too.
         let bad = AskpassServer(directory: shortDir()) { _ in .cancel }
         try bad.start(); defer { bad.stop() }
-        let r2 = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "-o", "NumberOfPasswordPrompts=1", "tmacs-test-pass", "true"], environment: bad.environment(context: "x"))
+        let r2 = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "-o", "NumberOfPasswordPrompts=1", "tmacs-test-pass", "true"], environment: bad.environment(context: "x"))
         #expect(r2.status != 0)
     }
 
@@ -78,20 +79,21 @@ private func shortDir() -> String {
         let rec = Recorder()
         let server = AskpassServer(directory: shortDir()) { req in rec.add(req); return .answer("yes") }
         try server.start(); defer { server.stop() }
-        let r = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "echo", "trusted"], environment: server.environment(context: "tmacs-test-ask"))
+        let r = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "echo", "trusted"], environment: server.environment(context: "tmacs-test-ask"))
         #expect(r.status == 0 && r.out.contains("trusted"), "stderr: \(r.err)")
         let q = try #require(rec.requests.first)
         #expect(q.kind == .confirm && q.prompt.contains("authenticity of host") && q.prompt.contains("SHA256:"))
         // Remembered now: no second question.
         let before = rec.requests.count
-        _ = SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "true"], environment: server.environment(context: "tmacs-test-ask"))
+        _ = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "true"], environment: server.environment(context: "tmacs-test-ask"))
         #expect(rec.requests.count == before)
 
         // Declining refuses to connect.
         try? FileManager.default.removeItem(atPath: known)
         let no = AskpassServer(directory: shortDir()) { _ in .cancel }
         try no.start(); defer { no.stop() }
-        #expect(SSHKeys.run("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "true"], environment: no.environment(context: "x")).status != 0)
+        let declined = await SSHKeys.runAsync("/usr/bin/ssh", ["-F", cfg, "tmacs-test-ask", "true"], environment: no.environment(context: "x"))
+        #expect(declined.status != 0)
         try? FileManager.default.removeItem(atPath: known)
     }
 }

@@ -4,9 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodegen generate >/dev/null
+# TMACS_UNIVERSAL=1 builds for both Apple silicon and Intel (used for releases).
+EXTRA=()
+[ "${TMACS_UNIVERSAL:-}" = 1 ] && EXTRA=(ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO)
 xcodebuild -project TMacs.xcodeproj -scheme TMacs -configuration Release \
   -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-  -skipPackagePluginValidation CODE_SIGN_IDENTITY=- build >/dev/null
+  -skipPackagePluginValidation CODE_SIGN_IDENTITY=- ${EXTRA[@]+"${EXTRA[@]}"} build >/dev/null
 APP="build/DerivedData/Build/Products/Release/TMacs.app"
 rm -rf build/TMacs.app
 cp -R "$APP" build/TMacs.app

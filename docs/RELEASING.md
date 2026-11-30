@@ -5,8 +5,8 @@
 
 ## One-time setup (needs the owner's Apple Developer account)
 
-1. **Bundle identifier.** `project.yml` still uses the placeholder `com.tmacs.TMacs`. Pick the final reverse-DNS id
-   before the first public release (changing it later resets users' preferences and Keychain items).
+1. **Bundle identifier.** `io.github.t0mrg.TMacs` (set in `project.yml`). Do not change it after release: it keys users'
+   preferences.
 2. **Developer ID Application certificate.** Create it in the Apple Developer portal, export it with its private key as
    a `.p12`, and add these repository secrets:
    - `DEVELOPER_ID_CERT_P12`: the `.p12`, base64 encoded (`base64 -i cert.p12 | pbcopy`)
@@ -32,3 +32,15 @@ The workflow attaches `TMacs.dmg` to the GitHub release.
 - **Hardened runtime / entitlements review** for the signed build (the app launches `/usr/bin/ssh` and a Perl helper
   from `~/.tmacs`; both are allowed with the current entitlements, but verify on a signed build).
 - The release workflow has not been run yet: expect to iterate on it the first time.
+
+## Homebrew
+
+The cask lives in the tap repository (`t0mrg/homebrew-tap`, `Casks/tmacs.rb`). After a release, update `version` and
+`sha256` there:
+
+```bash
+shasum -a 256 TMacs.dmg      # or: gh release download vX.Y.Z -p TMacs.dmg && shasum -a 256 TMacs.dmg
+```
+
+While the app is not notarized the cask clears the quarantine flag in a `postflight` step (remove it once releases are
+notarized). Users install with `brew install --cask t0mrg/tap/tmacs`.
