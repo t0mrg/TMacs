@@ -8,7 +8,7 @@ PORT="${TMACS_TEST_SSH_PORT:-2222}"
 PIDFILE="$KEYS/sshd.pid"
 
 setup() {
-  mkdir -p "$KEYS"; chmod 700 "$KEYS"
+  mkdir -p "$KEYS" "$KEYS/tmux"; chmod 700 "$KEYS" "$KEYS/tmux"
   [ -f "$KEYS/host_ed25519" ]   || ssh-keygen -q -t ed25519 -N "" -f "$KEYS/host_ed25519" -C tmacs-test-host
   [ -f "$KEYS/client_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -f "$KEYS/client_ed25519" -C tmacs-test-client
   cp "$KEYS/client_ed25519.pub" "$KEYS/authorized_keys"; chmod 600 "$KEYS/authorized_keys"
@@ -24,7 +24,7 @@ PubkeyAuthentication yes
 UsePAM no
 StrictModes no
 AllowUsers $(id -un)
-SetEnv PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+SetEnv PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin TMUX_TMPDIR=$KEYS/tmux
 CFG
   # Client config that points at the test server and ignores the user's own config.
   cat > "$KEYS/ssh_config" <<CFG
@@ -48,8 +48,11 @@ case "${1:-}" in
     running || /usr/sbin/sshd -f "$KEYS/sshd_config"
     for _ in $(seq 1 20); do running && break; sleep 0.25; done
     ssh -F "$KEYS/ssh_config" -o BatchMode=yes tmacs-test true
+    # Tests use an isolated tmux server (TMUX_TMPDIR); start from a clean slate.
+    ssh -F "$KEYS/ssh_config" -o BatchMode=yes tmacs-test 'tmux kill-server 2>/dev/null; true'
     echo "sshd up on 127.0.0.1:$PORT (ssh -F $KEYS/ssh_config tmacs-test)" ;;
   stop)
+    running && ssh -F "$KEYS/ssh_config" -o BatchMode=yes tmacs-test 'tmux kill-server 2>/dev/null; true' || true
     running && kill "$(cat "$PIDFILE")" && echo stopped || echo "not running" ;;
   status)
     running && echo running || { echo stopped; exit 1; } ;;
