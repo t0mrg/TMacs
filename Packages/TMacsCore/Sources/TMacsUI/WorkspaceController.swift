@@ -63,22 +63,28 @@ public final class WorkspaceController {
             for _ in 0..<300 where self.model.phase == .connecting { try? await Task.sleep(for: .milliseconds(100)) }
             guard self.model.phase == .ready else { return }
             // `#{version}` does not exist in older tmux and expands to an empty string.
-            if let v = try? await self.client.queryVersion() { self.tmuxVersion = v } else { self.versionUnknown = true }
+            if let v = try? await self.client.queryVersion() {
+                self.tmuxVersion = v
+                await self.client.setCompatibility(legacy: v.needsLegacyCommands)
+            } else {
+                // Empty `#{version}`: tmux older than 3.2 (2.7 and similar). Use the compatibility command forms.
+                self.versionUnknown = true
+                await self.client.setCompatibility(legacy: true)
+            }
         }
     }
 
     /// One-line status for the tab bar: tmux version, size, problems.
     public var statusText: String {
         var parts: [String] = []
-        if let v = tmuxVersion { parts.append("tmux \(v)") }
+        if let v = tmuxVersion { parts.append("tmux \(v)") } else if versionUnknown { parts.append("tmux <3.2 (compat mode)") }
         if let c = sentCells { parts.append("\(c.cols)×\(c.rows)") }
         return parts.joined(separator: " · ")
     }
 
     /// A problem worth showing prominently (unsupported tmux, failed commands).
     public var warningText: String? {
-        if let v = tmuxVersion, !v.isSupported { return "tmux \(v) is older than \(TmuxVersion.minimumSupported): typing and resizing may not work" }
-        if versionUnknown { return "Could not read the server's tmux version (older than 3.2?): typing and resizing may not work" }
+        if let v = tmuxVersion, !v.isSupported { return "tmux \(v) is older than \(TmuxVersion.minimumSupported) and may not work" }
         return lastError.map { "tmux: \($0)" }
     }
 

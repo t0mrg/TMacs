@@ -44,7 +44,7 @@ enum DebugProbe {
             func walk(_ v: NSView, _ d: Int) {
                 let name = String(describing: type(of: v))
                 if d <= 7, !name.hasPrefix("_"), name.contains("Pane") || name.contains("TerminalView") || name.contains("HostingView") || name.contains("Canvas") || d <= 2 {
-                    log(String(repeating: "  ", count: d) + "\(name) frame=\(v.frame) hidden=\(v.isHidden)")
+                    log(String(repeating: "  ", count: d) + "\(name) frame=\(v.frame) hidden=\(v.isHidden) safe=\(v.safeAreaInsets.top)")
                 }
                 v.subviews.forEach { walk($0, d + 1) }
             }

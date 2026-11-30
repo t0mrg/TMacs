@@ -60,6 +60,11 @@ public final class WorkspaceRootView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Theme.background.cgColor
+        // Hosted SwiftUI must not inherit the hidden title bar's safe area (it pushed the tab bar down over the
+        // first pane row) nor draw outside its frame.
+        for host in [tabBarHost, overlayHost] as [NSView] { host.clipsToBounds = true }
+        tabBarHost.safeAreaRegions = []
+        overlayHost.safeAreaRegions = []
         addSubview(dragStrip)          // behind the tab bar: empty tab-bar space drags the window
         addSubview(canvas)
         addSubview(tabBarHost)

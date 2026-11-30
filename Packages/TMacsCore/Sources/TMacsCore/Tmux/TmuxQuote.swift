@@ -17,4 +17,19 @@ public enum TmuxQuote {
         }
         return out + "\""
     }
+
+    /// Like `argument`, for commands that do not format-expand their arguments (`send-keys -l`): `#` stays as is.
+    public static func literal(_ text: String) -> String {
+        var out = "\""
+        for ch in text {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "$": out += "\\$"
+            case "\n", "\r": out += " "
+            default: out.append(ch)
+            }
+        }
+        return out + "\""
+    }
 }

@@ -24,6 +24,7 @@ final class PaneContainerView: NSView {
         self.terminal = terminal
         chrome = NSHostingView(rootView: PaneChrome(title: "", isZoomed: false, onSplitRight: {}, onSplitDown: {}, onZoom: {}, onClose: {}))
         super.init(frame: .zero)
+        chrome.safeAreaRegions = []
         wantsLayer = true
         layer?.backgroundColor = Theme.background.cgColor
         addSubview(terminal.view)

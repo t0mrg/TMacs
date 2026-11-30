@@ -47,8 +47,8 @@ import Testing
         #expect(TmuxVersion(parsing: "3.3a")! > TmuxVersion(parsing: "3.3")!)
         #expect(TmuxVersion(parsing: "3.10")! > TmuxVersion(parsing: "3.9")!)
         #expect(TmuxVersion(parsing: "3.2")!.isSupported)
-        #expect(!TmuxVersion(parsing: "3.1c")!.isSupported)
-        #expect(!TmuxVersion(parsing: "2.9")!.isSupported)
+        #expect(TmuxVersion(parsing: "3.1c")!.isSupported)
+        #expect(TmuxVersion(parsing: "2.9")!.isSupported)
         #expect(TmuxVersion(parsing: "3.3a")!.description == "3.3a")
     }
 }
