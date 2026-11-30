@@ -23,6 +23,7 @@ public actor ControlClient {
     private var pending: [Pending] = [.discard] // the attach command's own reply
     private var readTask: Task<Void, Never>?
     private(set) public var isConnected = true
+    private var errorHandler: (@Sendable ([String]) -> Void)?
 
     /// All notifications except command replies (those complete `send`). Finishes on disconnect.
     public nonisolated let events: AsyncStream<ControlEvent>
@@ -44,6 +45,10 @@ public actor ControlClient {
     }
 
     public func close() { transport.close() }
+
+    /// Called with tmux's error text when a command sent with `fire`/`sendInput`/`resize` (no caller waiting) fails,
+    /// e.g. because the server's tmux is too old for `send-keys -H`.
+    public func setErrorHandler(_ handler: (@Sendable ([String]) -> Void)?) { errorHandler = handler }
 
     // MARK: Commands
 
@@ -101,7 +106,8 @@ public actor ControlClient {
     private func complete(with reply: CommandReply) {
         guard !pending.isEmpty else { return } // unexpected block; nothing waits on it
         switch pending.removeFirst() {
-        case .discard: break
+        case .discard:
+            if !reply.success { errorHandler?(reply.lines) }
         case .waiter(let c):
             if reply.success { c.resume(returning: reply.lines) } else { c.resume(throwing: TmuxError.commandFailed(reply.lines)) }
         }

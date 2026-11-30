@@ -10,7 +10,6 @@ final class PaneCanvasView: NSView {
     let controller: WorkspaceController
     private var containers: [PaneID: PaneContainerView] = [:]
     private var dividers: [DividerSpec] = []
-    private var lastActive: (WindowID?, PaneID?) = (nil, nil)
     private var lastState = SessionState()
 
     override var isFlipped: Bool { true }
@@ -31,17 +30,25 @@ final class PaneCanvasView: NSView {
     }
 
     private var clickMonitor: Any?
+    private var keyMonitor: Any?
+    private var keyObserver: NSObjectProtocol?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        if let o = keyObserver { NotificationCenter.default.removeObserver(o); keyObserver = nil }
         guard window != nil else { return }
+        installKeyRouting()
         // Clicking anywhere in a pane selects it in tmux (the terminal view itself handles the click too).
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             let p = self.convert(event.locationInWindow, from: nil)
-            if let (id, _) = self.containers.first(where: { !$0.value.isHidden && $0.value.frame.contains(p) }) {
-                MainActor.assumeIsolated { self.controller.paneClicked(id) }
+            if let (id, c) = self.containers.first(where: { !$0.value.isHidden && $0.value.frame.contains(p) }) {
+                MainActor.assumeIsolated {
+                    self.controller.paneClicked(id)
+                    if self.window?.firstResponder !== c.terminal.view { self.window?.makeFirstResponder(c.terminal.view) }
+                }
             }
             return event
         }
@@ -62,7 +69,7 @@ final class PaneCanvasView: NSView {
         lastState = state
         controller.pruneTerminals()
         positionPanes()
-        focusIfNeeded()
+        ensureFocus()
     }
 
     private func positionPanes() {
@@ -114,15 +121,58 @@ final class PaneCanvasView: NSView {
         return c
     }
 
-    /// Keeps keyboard focus on tmux's active pane, unless the user is typing somewhere else (e.g. a tab rename).
-    private func focusIfNeeded() {
+    /// The terminal view of tmux's active pane in the active window, if shown.
+    @MainActor private var activeTerminalView: NSView? {
         let state = lastState
-        guard let wid = state.activeWindow, let pane = state.windows[wid]?.activePane else { return }
-        guard lastActive.0 != wid || lastActive.1 != pane else { return }
-        lastActive = (wid, pane)
-        guard let window, let c = containers[pane] else { return }
-        if window.firstResponder is NSText { return }
-        window.makeFirstResponder(c.terminal.view)
+        guard let wid = state.activeWindow, let win = state.windows[wid], let pane = win.activePane,
+              let c = containers[pane], !c.isHidden else { return nil }
+        return c.terminal.view
+    }
+
+    /// True while the user is typing into something that is not a terminal (the inline tab rename field).
+    @MainActor private var userIsEditingElsewhere: Bool {
+        if controller.renamingWindow != nil { return true }
+        if let tv = window?.firstResponder as? NSTextView, !(tv.isDescendant(of: self)) {
+            // A field editor outside the canvas: only the tab rename can legitimately own it.
+            return tv.superview != nil && tv.window != nil && controller.renamingWindow != nil
+        }
+        return false
+    }
+
+    /// Keeps keyboard focus on tmux's active pane. Unlike a one-shot focus on change, this repairs focus whenever
+    /// it is somewhere useless (nothing, the window, a stale text-field editor left over from the connect form).
+    @MainActor func ensureFocus() {
+        guard let window, !userIsEditingElsewhere, let term = activeTerminalView, window.firstResponder !== term else { return }
+        let state = lastState
+        let activeKey = state.activeWindow.flatMap { w in state.windows[w]?.activePane.map { "\(w)/\($0)" } }
+        let activeChanged = activeKey != lastFocusKey
+        lastFocusKey = activeKey
+        // If tmux's active pane did not change, leave focus alone when the user already put it in some terminal
+        // (e.g. just clicked another pane); otherwise (active pane changed, or focus is somewhere useless) move it.
+        if !activeChanged, let current = window.firstResponder as? NSView, current.isDescendant(of: self), current !== self { return }
+        window.makeFirstResponder(term)
+    }
+    private var lastFocusKey: String?
+
+    /// Keystrokes always reach the active pane: if focus is anywhere other than a terminal (and the user is not
+    /// editing a tab name), refocus and deliver the event to the terminal. Command-key shortcuts are left alone.
+    private func installKeyRouting() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window, !event.modifierFlags.contains(.command) else { return event }
+            nonisolated(unsafe) var result: NSEvent? = event
+            MainActor.assumeIsolated {
+                if self.userIsEditingElsewhere { return }
+                guard let term = self.activeTerminalView, self.window?.firstResponder !== term else { return }
+                self.window?.makeFirstResponder(term)
+                term.keyDown(with: event)
+                result = nil
+            }
+            return result
+        }
+        keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.ensureFocus() }
+        }
+        Task { @MainActor in self.ensureFocus() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -139,17 +189,5 @@ final class PaneCanvasView: NSView {
                 : CGRect(x: r.minX, y: r.midY - 0.5, width: r.width, height: 1)
             line.fill()
         }
-    }
-}
-
-struct PaneCanvas: NSViewRepresentable {
-    let controller: WorkspaceController
-    /// Passed in (not read from the controller) so SwiftUI re-invokes `updateNSView` when it changes.
-    let state: SessionState
-
-    func makeNSView(context: Context) -> PaneCanvasView { MainActor.assumeIsolated { PaneCanvasView(controller: controller) } }
-
-    func updateNSView(_ view: PaneCanvasView, context: Context) {
-        MainActor.assumeIsolated { view.apply(state: state) }
     }
 }

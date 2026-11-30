@@ -2,6 +2,19 @@
 
 Newest entries first. Use this as project memory: record what was done, decisions, findings, and next steps.
 
+## 2026-11-30: E3 follow-up - bugs found in the first real run (#62, #63, #64)
+Owner ran build/TMacs.app: connects and splits work, but (1) no resize with the window, (2) typing does nothing, (3) tabs not visible (clicking where a tab should be still switches window).
+
+### How it was investigated
+The VM has a display but no screen-capture permission, so I added an env-gated **diagnostic probe** to the app (`TMACS_DEBUG_DUMP=<file>`, `App/TMacs/DebugProbe.swift`): after connecting it dumps the real window, view tree, first responder, tmux window size and status, resizes the window, types a command through `NSApp.sendEvent`, and writes the pane capture. Run it from a copy of the app with a different bundle id (otherwise it conflicts with an already-running TMacs). It showed the real app resizes and types correctly in a clean run, so the cause was in conditions I had not exercised.
+
+### Findings and fixes
+- **Focus (typing):** keyboard focus was set once, when the active pane first changed, and skipped if the first responder was any text field. After the connect form the first responder can be a stale field editor, so the terminal never got focus and keystrokes were swallowed. Now: focus is re-asserted whenever it is somewhere useless, follows tmux's active pane, and a local key monitor routes any keystroke to the active terminal unless the user is renaming a tab. Tests: stale-text-field, focus-follows-split, typing.
+- **Tab bar:** now in its own `NSHostingView` inside an AppKit `WorkspaceRootView` (the same pattern as the pane controls, which the owner confirmed render) instead of the SwiftUI window root; explicit colours instead of semantic `.primary/.secondary` (which resolve per appearance; test renders it under light and dark); the workspace forces a dark window appearance; tab bar sits in the hidden-title-bar area with room for the traffic lights, and empty space drags the window. NOTE: I could not capture SwiftUI pixels in any way on this VM, so the *visual* result of the tab bar is still unverified by me.
+- **Resize / typing on older tmux (likely cause on the owner's setup):** the app never checked the server's tmux version. `send-keys -H` and `refresh-client -C WxH` do not exist / differ before tmux 3.x, and errors from fire-and-forget commands were silently dropped. Now: `ControlClient.setErrorHandler` reports failed fire-and-forget commands, the controller queries the version, and the tab bar shows `tmux X.Y - WxH` plus an orange warning for unsupported/unknown versions or any command error.
+- Resize: `PaneCanvasView` is now driven by observation of the model (not a SwiftUI update cycle) and sized by an AppKit root view; verified in the real app: 148x46 -> 93x25 -> 148x46 as the window changes.
+- ssh connections are closed when the window closes or the app quits (probe runs had left orphaned ssh processes).
+
 ## 2026-11-30: E3 workspace UI
 Implemented #16-#21 in one PR (they are tightly coupled): new `TMacsUI` library target in the package (so it is testable with `swift test`), used by the app.
 

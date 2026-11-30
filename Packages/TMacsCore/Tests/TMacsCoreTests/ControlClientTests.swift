@@ -104,6 +104,19 @@ private func collect(_ stream: AsyncStream<ControlEvent>, count: Int) async -> [
         #expect(t.written == ["display-message -p '#{version}'"])
     }
 
+    @Test func failedFireCommandsReachTheErrorHandler() async throws {
+        let t = MockTransport()
+        t.responder = { cmd in cmd.hasPrefix("send-keys") ? MockTransport.block(2, ["command send-keys: unknown flag -H"], error: true) : MockTransport.block(3, ["ok"]) }
+        let c = ControlClient(transport: t)
+        let seen = Box()
+        await c.setErrorHandler { seen.append(Array($0.joined(separator: "|").utf8)) }
+        await c.start()
+        t.emit(MockTransport.attachBlock)
+        await c.sendInput([0x61], to: PaneID(0))
+        #expect(try await c.send("list-sessions") == ["ok"])   // ordering guarantees the earlier error was processed
+        #expect(seen.text == "command send-keys: unknown flag -H")
+    }
+
     @Test func fireKeepsReplyAlignment() async throws {
         let t = MockTransport()
         let counter = Counter()
