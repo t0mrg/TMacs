@@ -14,11 +14,18 @@ jobs:
           latest=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$latest"
           swift --version
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Core package tests
+      - name: Install XcodeGen and tmux
+        run: brew install xcodegen tmux
+      - name: Start integration sshd
+        run: Tests/Integration/sshd.sh start
+      - name: Core package tests (incl. integration)
         working-directory: Packages/TMacsCore
+        env:
+          TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
         run: swift test
+      - name: Stop integration sshd
+        if: always()
+        run: Tests/Integration/sshd.sh stop
       - name: Generate project
         run: xcodegen generate
       - name: Build and test app
