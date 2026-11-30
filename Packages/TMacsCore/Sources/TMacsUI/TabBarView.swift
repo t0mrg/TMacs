@@ -6,6 +6,7 @@ struct TabBarView: View {
     var controller: WorkspaceController
     /// Space reserved on the left for the window's traffic-light buttons (hidden title bar).
     var leadingInset: CGFloat = 0
+    @State private var dropTarget: WindowID?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -21,7 +22,13 @@ struct TabBarView: View {
                             controller.renamingWindow = nil
                             controller.renameWindow(window.id, to: name)
                         },
-                        cancelRename: { controller.renamingWindow = nil })
+                        cancelRename: { controller.renamingWindow = nil },
+                        isDropTarget: dropTarget == window.id)
+                    .onDrag {
+                        controller.draggingWindow = window.id
+                        return NSItemProvider(object: "tmacs-window:\(window.id)" as NSString)
+                    }
+                    .onDrop(of: [.plainText], delegate: TabDropDelegate(target: window.id, controller: controller, hover: $dropTarget))
             }
             Button { controller.newWindow() } label: {
                 Image(systemName: "plus")
@@ -67,6 +74,7 @@ private struct TabItem: View {
     let beginRename: () -> Void
     let commitRename: (String) -> Void
     let cancelRename: () -> Void
+    var isDropTarget = false
 
     @State private var hovering = false
     @State private var draft = ""
@@ -111,6 +119,9 @@ private struct TabItem: View {
         .frame(height: 26)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(isActive ? 0.11 : (hovering ? 0.05 : 0))))
         .contentShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(alignment: .leading) {
+            if isDropTarget { Capsule().fill(Color.accentColor).frame(width: 3, height: 20).offset(x: -3) }
+        }
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: beginRename)
         .onTapGesture(perform: select)
@@ -121,10 +132,32 @@ private struct TabItem: View {
     }
 
     @ViewBuilder private var indicator: some View {
+        if window.isZoomed {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(Color.accentColor).help("A pane is zoomed")
+        }
         if window.hasBell {
             Circle().fill(Color.orange).frame(width: 6, height: 6).help("Bell")
         } else if window.hasActivity && !isActive {
             Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("Activity")
         }
+    }
+}
+
+/// Drop handling for tab reordering: the dragged tab takes the position of the tab it is dropped on.
+private struct TabDropDelegate: DropDelegate {
+    let target: WindowID
+    let controller: WorkspaceController
+    @Binding var hover: WindowID?
+
+    func validateDrop(info: DropInfo) -> Bool { controller.draggingWindow != nil }
+    func dropEntered(info: DropInfo) { if let d = controller.draggingWindow, d != target { hover = target } }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropExited(info: DropInfo) { if hover == target { hover = nil } }
+    func performDrop(info: DropInfo) -> Bool {
+        defer { hover = nil; controller.draggingWindow = nil }
+        guard let source = controller.draggingWindow, source != target else { return false }
+        controller.moveWindow(source, to: target)
+        return true
     }
 }
