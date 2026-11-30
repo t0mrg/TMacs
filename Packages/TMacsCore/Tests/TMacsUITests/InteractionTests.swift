@@ -136,7 +136,7 @@ struct InteractionTests {
         p.themeName = "Solarized Light"
         let want = TerminalTheme.named("Solarized Light")
         #expect(await h.until("recoloured") { h.window.backgroundColor == want.backgroundColor && h.window.appearance?.name == .aqua })
-        #expect(NSColor(cgColor: h.canvas!.layer!.backgroundColor!)?.usingColorSpace(.sRGB)?.isEqual(to: want.backgroundColor.usingColorSpace(.sRGB)!) == true)
+        #expect(NSColor(cgColor: h.host.layer!.backgroundColor!)?.usingColorSpace(.sRGB)?.isEqual(to: want.backgroundColor.usingColorSpace(.sRGB)!) == true)
         #expect(h.visiblePanes().first?.terminal.view.nativeBackgroundColor == want.backgroundColor)
 
         p.fontSize = 18
@@ -151,5 +151,114 @@ struct InteractionTests {
             if size.first == "\(cols)x\(rows)" { matched = true; break }
         }
         #expect(matched, "tmux \(size) vs view \(cols)x\(rows)")
+    }
+
+    /// Drags a pane by its grip with real mouse events (down on the grip, moves, up over the target zone).
+    @Test func gripDragMovesThePane() async throws {
+        let h = try Harness(session: session("grip"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        let a = try #require(h.visiblePanes().first?.terminal.id)
+        h.controller.splitPane(a, sideBySide: true)
+        #expect(await h.until("two panes") { self.frames(h).count == 2 && h.visiblePanes().count == 2 })
+        await h.pump(0.5)
+        let b = try #require(frames(h).map(\.pane).first { $0 != a })
+        let canvas = try #require(h.canvas)
+        let ca = try #require(h.visiblePanes().first { $0.terminal.id == a })
+        let cb = try #require(h.visiblePanes().first { $0.terminal.id == b })
+        #expect(frames(h).first { $0.pane == a }!.rect.x < frames(h).first { $0.pane == b }!.rect.x)   // a is left of b
+
+        // (The harness keeps pane controls visible.) Find the grip view.
+        let grip = try #require(h.find(PaneGripView.self, in: ca))
+        let gripCenter = canvas.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), from: grip)
+        func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { mouse(h, t, canvasPoint: p) }
+
+        // Drop on the right edge of b: a should now be to the right of b.
+        let drop = CGPoint(x: cb.frame.minX + cb.frame.width * 0.93, y: cb.frame.midY)
+        grip.mouseDown(with: ev(.leftMouseDown, gripCenter))
+        grip.mouseDragged(with: ev(.leftMouseDragged, CGPoint(x: (gripCenter.x + drop.x) / 2, y: drop.y)))
+        grip.mouseDragged(with: ev(.leftMouseDragged, drop))
+        grip.mouseUp(with: ev(.leftMouseUp, drop))
+        #expect(await h.until("a moved right of b") {
+            let f = self.frames(h)
+            guard let ra = f.first(where: { $0.pane == a })?.rect, let rb = f.first(where: { $0.pane == b })?.rect else { return false }
+            return ra.x > rb.x
+        }, "layout is \(frames(h))")
+    }
+
+    /// Every edge move applied to a real tmux produces the geometry the plan predicted, with the right panes in the right cells.
+    @Test func edgeMovesMatchThePlannedLayout() async throws {
+        let h = try Harness(session: session("plan"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        #expect(await h.until("full size", timeout: 20) { (h.visiblePanes().first?.frame.width ?? 0) > 900 })
+        let a = try #require(h.visiblePanes().first?.terminal.id)
+        h.controller.splitPane(a, sideBySide: true)
+        #expect(await h.until("two") { self.frames(h).count == 2 })
+        let right = try #require(frames(h).map(\.pane).first { $0 != a })
+        h.controller.splitPane(right, sideBySide: false)
+        #expect(await h.until("three") { self.frames(h).count == 3 })
+        await h.pump(0.5)
+
+        for (src, dst, zone) in [(a, right, PaneDropZone.bottom), (right, a, .left), (a, right, .top), (right, a, .right)] {
+            guard let wid = h.controller.state.activeWindow, let win = h.controller.state.windows[wid], let layout = win.layout else { Issue.record("no layout"); return }
+            guard let plan = LayoutEdit.planMove(layout, source: src, target: dst, zone: zone) else { continue }
+            let predicted = Dictionary(uniqueKeysWithValues: LayoutGeometry.paneFrames(plan.layout.root).map { ($0.pane, $0.rect) })
+            h.controller.movePane(src, onto: dst, zone: zone)
+            #expect(await h.until("applied \(src)->\(dst) \(zone)") {
+                let now = Dictionary(uniqueKeysWithValues: self.frames(h).map { ($0.pane, $0.rect) })
+                return now == predicted
+            }, "wanted \(predicted), have \(frames(h)), error \(h.controller.lastError ?? "none")")
+            #expect(h.controller.lastError == nil, "tmux said: \(h.controller.lastError ?? "")")
+        }
+    }
+
+    @Test func translucentWindowAndBlur() async throws {
+        let p = Preferences.shared
+        let saved = (p.windowOpacity, p.windowBlur)
+        defer { p.windowOpacity = saved.0; p.windowBlur = saved.1 }
+        let h = try Harness(session: session("alpha"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        p.windowOpacity = 1; p.windowBlur = true
+        #expect(await h.until("opaque") { h.window.isOpaque && h.host.blurView.isHidden })
+
+        p.windowOpacity = 0.6
+        #expect(await h.until("translucent") { !h.window.isOpaque && !h.host.blurView.isHidden })
+        #expect(h.window.backgroundColor == .clear)
+        #expect(await h.until("terminal alpha") { abs((h.visiblePanes().first?.terminal.view.nativeBackgroundColor.alphaComponent ?? 1) - 0.6) < 0.01 })
+        #expect(abs(Theme.tabBarBackground.alphaComponent - 0.6) < 0.01)
+        // The panes paint the background themselves; the containers and canvas must not paint it a second time.
+        #expect(h.visiblePanes().first?.layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.alphaComponent } == 0)
+
+        p.windowBlur = false
+        #expect(await h.until("no blur") { h.host.blurView.isHidden && !h.window.isOpaque })
+        p.windowOpacity = 1
+        #expect(await h.until("opaque again") { h.window.isOpaque })
+    }
+
+    @Test func tabBarClicksGoToTabsAndEmptySpaceBelongsToTheWindow() async throws {
+        let h = try Harness(session: session("hit"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("tabs") { !h.controller.state.orderedWindows.isEmpty && !h.controller.tabBarHitFrames.isEmpty })
+        await h.pump(0.3)
+        #expect(!h.window.isMovableByWindowBackground)   // otherwise dragging a tab drags the window
+        let root = h.host
+        let barY = WorkspaceRootView.tabBarHeight / 2
+        // Centre of the first tab (frames are in the tab bar's coordinates, which share the root's origin).
+        let tab = try #require(h.controller.tabBarHitFrames.first)
+        let onTab = root.hitTest(root.convert(CGPoint(x: tab.midX, y: barY), to: root.superview))
+        #expect(onTab != nil && onTab !== root.dragStrip && onTab?.isDescendant(of: root.tabBarHost) == true)
+        // Empty space: past the last tab and the + button, before the status text.
+        let lastEdge = h.controller.tabBarHitFrames.map(\.maxX).max() ?? 0
+        let empty = root.hitTest(root.convert(CGPoint(x: lastEdge + 40, y: barY), to: root.superview))
+        #expect(empty === root.dragStrip, "empty tab bar space should hit the drag strip, got \(String(describing: empty))")
+    }
+
+    @Test func doubleClickActionFollowsSystemSetting() {
+        #expect(WindowDragView.doubleClickAction(for: nil) == .zoom)
+        #expect(WindowDragView.doubleClickAction(for: "Maximize") == .zoom)
+        #expect(WindowDragView.doubleClickAction(for: "Minimize") == .minimize)
+        #expect(WindowDragView.doubleClickAction(for: "None") == .none)
     }
 }

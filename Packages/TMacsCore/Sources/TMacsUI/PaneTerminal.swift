@@ -31,7 +31,7 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
         let p = Preferences.shared
         let t = p.theme
         view.font = Theme.font
-        view.nativeBackgroundColor = t.backgroundColor
+        view.nativeBackgroundColor = Theme.background
         view.nativeForegroundColor = t.foregroundColor
         view.installColors(t.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 0xff), green8: UInt16(($0 >> 8) & 0xff), blue8: UInt16($0 & 0xff)) })
         view.optionAsMetaKey = p.optionAsMeta
@@ -49,7 +49,7 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
     private func observeAppearance() {
         withObservationTracking {
             let p = Preferences.shared
-            _ = (p.themeName, p.fontName, p.fontSize, p.cursorShape, p.cursorBlink, p.scrollbackLines, p.optionAsMeta)
+            _ = (p.themeName, p.fontName, p.fontSize, p.cursorShape, p.cursorBlink, p.scrollbackLines, p.optionAsMeta, p.windowOpacity)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

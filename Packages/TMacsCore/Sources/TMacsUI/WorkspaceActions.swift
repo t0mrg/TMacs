@@ -36,17 +36,30 @@ extension WorkspaceController {
 
     // MARK: Rearranging panes (#41)
 
-    enum DropZone: Equatable { case left, right, top, bottom, center }
+    typealias DropZone = PaneDropZone
 
-    /// Moves `source` next to `target` (edge zones) or swaps the two (centre).
+    /// Moves `source` next to `target` (edge zones) or swaps the two (centre). Edge moves are planned on our side
+    /// (see `LayoutEdit`) because `join-pane` refuses to move a pane within its own window on older tmux.
     func movePane(_ source: PaneID, onto target: PaneID, zone: DropZone) {
         guard source != target else { return }
-        switch zone {
-        case .center: run("swap-pane -s \(source) -t \(target)")
-        case .left: run("join-pane -h -b -s \(source) -t \(target)")
-        case .right: run("join-pane -h -s \(source) -t \(target)")
-        case .top: run("join-pane -v -b -s \(source) -t \(target)")
-        case .bottom: run("join-pane -v -s \(source) -t \(target)")
+        if zone == .center { run("swap-pane -s \(source) -t \(target)"); return }
+        guard let wid = state.activeWindow, let win = state.windows[wid], !win.isZoomed,
+              let layout = win.layout ?? win.visibleLayout,
+              let plan = LayoutEdit.planMove(layout, source: source, target: target, zone: zone) else { return }
+        runSequence(plan.commands)
+    }
+
+    /// Runs commands one after another, stopping at the first failure and showing tmux's message.
+    func runSequence(_ commands: [String]) {
+        Task { [weak self] in
+            guard let self else { return }
+            for c in commands {
+                do { _ = try await self.client.send(c) } catch {
+                    self.reportError(error)
+                    break
+                }
+            }
+            self.model.requestRefresh()
         }
     }
 

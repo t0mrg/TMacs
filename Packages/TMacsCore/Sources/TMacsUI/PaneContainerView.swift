@@ -29,7 +29,8 @@ final class PaneContainerView: NSView {
         super.init(frame: .zero)
         chrome.safeAreaRegions = []
         wantsLayer = true
-        layer?.backgroundColor = Theme.background.cgColor
+        // The terminal view paints the (possibly translucent) background itself.
+        layer?.backgroundColor = NSColor.clear.cgColor
         addSubview(terminal.view)
         chrome.alphaValue = 0
         addSubview(chrome)
@@ -79,7 +80,6 @@ final class PaneContainerView: NSView {
     }
 
     func applyTheme() {
-        layer?.backgroundColor = Theme.background.cgColor
         updateOutline()
     }
 

@@ -48,6 +48,7 @@ enum DebugProbe {
             log("app active: \(NSApp.isActive), windows: \(NSApp.windows.count), key: \(NSApp.keyWindow != nil), main: \(NSApp.mainWindow != nil)")
             guard let w = workspaceWindow() else { log("no window"); return }
             log("window frame: \(w.frame) content: \(w.contentLayoutRect) appearance: \(w.effectiveAppearance.name.rawValue) isKey: \(w.isKeyWindow)")
+            log("movableByBackground: \(w.isMovableByWindowBackground) opaque: \(w.isOpaque) styleMask: \(w.styleMask.rawValue)")
             log("firstResponder: \(String(describing: w.firstResponder.map { type(of: $0) }))")
             log("tmux window size: \(await tmuxSize())  cell: \(controller.cell)  status: \(controller.statusText)  warning: \(controller.warningText ?? "none")")
             func walk(_ v: NSView, _ d: Int) {

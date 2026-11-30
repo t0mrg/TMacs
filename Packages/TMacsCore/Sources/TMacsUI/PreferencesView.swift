@@ -41,6 +41,13 @@ private struct AppearancePane: View {
                 HStack {
                     Stepper("Size: \(Int(prefs.fontSize)) pt", value: $prefs.fontSize, in: 8...36, step: 1)
                 }
+                Text("Window").font(.headline).padding(.top, 4)
+                HStack {
+                    Text("Opacity")
+                    Slider(value: $prefs.windowOpacity, in: 0.3...1)
+                    Text("\(Int((prefs.windowOpacity * 100).rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                Toggle("Blur background", isOn: $prefs.windowBlur).disabled(prefs.windowOpacity >= 0.999)
                 Text("Preview").font(.headline).padding(.top, 6)
                 Preview(themeName: prefs.themeName, fontName: prefs.fontName, size: prefs.fontSize)
                 Spacer()
