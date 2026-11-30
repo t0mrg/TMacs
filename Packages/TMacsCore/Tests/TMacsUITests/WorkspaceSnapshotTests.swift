@@ -177,9 +177,13 @@ struct WorkspaceSnapshotTests {
         defer { Task { await h.cleanup() } }
         #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
         let before = try #require(h.visiblePanes().first).frame
-        h.window.setContentSize(CGSize(width: 700, height: 420))
-        h.host.frame = CGRect(origin: .zero, size: CGSize(width: 700, height: 420))
-        #expect(await h.until("smaller") { (h.visiblePanes().first?.frame.width ?? before.width) < before.width })
+        let target = CGSize(width: min(700, before.width + 16 - 200), height: 420)
+        h.window.setContentSize(target)
+        h.host.frame = CGRect(origin: .zero, size: target)
+        h.host.needsLayout = true
+        h.host.layoutSubtreeIfNeeded()
+        let shrank = await h.until("smaller") { (h.visiblePanes().first?.frame.width ?? before.width) < before.width }
+        #expect(shrank, "before \(before), now \(String(describing: h.visiblePanes().first?.frame)), host \(h.host.frame), canvas \(String(describing: h.canvas?.frame)), viewport cells \(h.controller.cell)")
         let after = try #require(h.visiblePanes().first).frame
         let cell = h.controller.cell
         let tmuxSize = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")

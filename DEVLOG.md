@@ -26,6 +26,9 @@ Implemented #16-#21 in one PR (they are tightly coupled): new `TMacsUI` library 
 - The harness shared the machine's default tmux server and left sessions behind. Now isolated: sshd sets `TMUX_TMPDIR` to `Tests/Integration/.keys/tmux`, start/stop run `tmux kill-server` there, and every test session name is unique per run.
 - 85 tests (81 core incl. integration, 4 UI), stable over repeated runs.
 
+### Bug found by CI
+`TmuxSessionModel` could roll state back: a `list-windows` refresh still in flight when a `%window-renamed` arrived returned older data and overwrote the rename. Refreshes are now coalesced (one in flight) and an answer is discarded and re-asked if any event was applied since it was requested. Deterministic regression test: `ModelRaceTests` (verified to fail without the fix).
+
 ### Known gaps / next
 - First-run host key and passphrase prompts are not handled (E6): the host must already be in known_hosts and log in without a prompt.
 - Pane focus ring, dividers are not yet draggable (E7), no keyboard shortcuts yet (E7 #44).

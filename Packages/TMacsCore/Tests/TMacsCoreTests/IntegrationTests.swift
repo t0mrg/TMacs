@@ -68,7 +68,7 @@ struct IntegrationTests {
 
         try await c.send("new-window -n second")
         try await wait("two windows") { model.state.orderedWindows.count == 2 }
-        #expect(model.state.orderedWindows.last?.name == "second")
+        try await wait("second named") { model.state.orderedWindows.last?.name == "second" }
 
         try await c.send("rename-window -t \(model.state.orderedWindows.last!.id) renamed")
         try await wait("rename") { model.state.orderedWindows.last?.name == "renamed" }

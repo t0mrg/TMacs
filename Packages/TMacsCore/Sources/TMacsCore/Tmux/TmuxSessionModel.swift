@@ -14,6 +14,12 @@ public final class TmuxSessionModel {
     @ObservationIgnored public var onPaneOutput: (@MainActor (PaneID, [UInt8]) -> Void)?
     @ObservationIgnored public let client: ControlClient
 
+    // A `list-windows` answer describes tmux at the time it was asked. If notifications were applied
+    // meanwhile, applying the answer would roll them back, so stale answers are discarded and re-asked.
+    @ObservationIgnored private var appliedEvents = 0
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var refreshAgain = false
+
     public init(client: ControlClient) { self.client = client }
 
     /// Runs until the connection ends. Call once.
@@ -31,6 +37,7 @@ public final class TmuxSessionModel {
             case .output(let pane, let data), .extendedOutput(let pane, _, let data):
                 onPaneOutput?(pane, data)
             default:
+                appliedEvents += 1
                 for effect in state.apply(event) { perform(effect) }
             }
         }
@@ -39,11 +46,23 @@ public final class TmuxSessionModel {
 
     private func perform(_ effect: SessionState.Effect) {
         switch effect {
-        case .refreshWindows:
-            Task { [weak self] in
-                guard let self, let windows = try? await self.client.fetchWindows() else { return }
-                self.state.replaceWindows(windows)
-            }
+        case .refreshWindows: refreshWindows()
+        }
+    }
+
+    /// Coalesces refresh requests: at most one `list-windows` in flight, re-run if events landed meanwhile.
+    private func refreshWindows() {
+        guard !refreshing else { refreshAgain = true; return }
+        refreshing = true
+        Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.refreshAgain = false
+                let generation = self.appliedEvents
+                guard let windows = try? await self.client.fetchWindows() else { break }
+                if self.appliedEvents == generation { self.state.replaceWindows(windows) } else { self.refreshAgain = true }
+            } while self.refreshAgain
+            self.refreshing = false
         }
     }
 }
