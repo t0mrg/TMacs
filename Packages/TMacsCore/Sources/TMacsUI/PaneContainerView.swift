@@ -17,6 +17,9 @@ final class PaneContainerView: NSView {
     var onSplitDown: () -> Void = {}
     var onZoom: () -> Void = {}
     var onClose: () -> Void = {}
+    /// Pane-drag events from the grip (phase, event); the canvas turns them into a move.
+    var onDrag: (PaneGripView.Phase, NSEvent) -> Void = { _, _ in }
+    private let grip = PaneGripView()
 
     override var isFlipped: Bool { true }
 
@@ -30,6 +33,9 @@ final class PaneContainerView: NSView {
         addSubview(terminal.view)
         chrome.alphaValue = 0
         addSubview(chrome)
+        grip.alphaValue = 0
+        grip.onEvent = { [weak self] phase, event in self?.onDrag(phase, event) }
+        addSubview(grip)
         refreshChrome()
     }
 
@@ -49,6 +55,7 @@ final class PaneContainerView: NSView {
         terminal.view.frame = bounds
         let size = chrome.fittingSize
         chrome.frame = CGRect(x: max(4, bounds.width - size.width - 8), y: 6, width: min(size.width, bounds.width - 8), height: size.height)
+        grip.frame = CGRect(x: max(2, chrome.frame.minX - 28), y: 6, width: 24, height: size.height)
     }
 
 
@@ -67,8 +74,8 @@ final class PaneContainerView: NSView {
 
     private func updateChromeVisibility(animated: Bool) {
         let target: CGFloat = (hovering || alwaysShowChrome) ? 1 : 0
-        if animated { NSAnimationContext.runAnimationGroup { $0.duration = 0.12; chrome.animator().alphaValue = target } }
-        else { chrome.alphaValue = target }
+        if animated { NSAnimationContext.runAnimationGroup { $0.duration = 0.12; chrome.animator().alphaValue = target; grip.animator().alphaValue = target } }
+        else { chrome.alphaValue = target; grip.alphaValue = target }
     }
 
     /// Thin accent outline on the focused pane, drawn on top of the terminal.

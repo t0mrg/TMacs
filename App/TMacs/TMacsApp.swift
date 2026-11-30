@@ -24,6 +24,7 @@ struct TMacsApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 720)
+        .commands { WorkspaceCommands() }
     }
 
     /// Developer hook: TMACS_AUTOCONNECT=1 with TMACS_HOST / TMACS_SESSION opens a workspace straight away.
@@ -51,6 +52,7 @@ struct WorkspaceWindow: View {
                 WorkspaceView(controller: workspace)
                     .ignoresSafeArea()      // tab bar sits in the (hidden) title bar area, beside the traffic lights
                     .navigationTitle("\(request.session) — \(request.host)")
+                    .focusedSceneValue(\.workspace, workspace)
             } else if let error {
                 VStack(spacing: 10) {
                     Text("Could not connect").font(.headline)

@@ -33,6 +33,9 @@ public final class WorkspaceController {
     @ObservationIgnored private var viewport: (cols: Int, rows: Int)?
     @ObservationIgnored private var sentViewport: (cols: Int, rows: Int)?
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
+    /// Window being dragged in the tab bar (drag payload is just a marker).
+    public var draggingWindow: WindowID?
+    @ObservationIgnored var resizeDrag = ResizeDrag()
     @ObservationIgnored private var superviseTask: Task<Void, Never>?
     @ObservationIgnored private var transport: (any ControlTransport)?
     @ObservationIgnored private var factory: ConnectionFactory?
@@ -302,7 +305,7 @@ public final class WorkspaceController {
 
     // MARK: Commands
 
-    private func run(_ command: String) {
+    func run(_ command: String) {
         Task { [client] in try? await client.send(command) }
     }
 

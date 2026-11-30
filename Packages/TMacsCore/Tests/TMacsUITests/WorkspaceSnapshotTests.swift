@@ -186,6 +186,8 @@ struct WorkspaceSnapshotTests {
         let h = try Harness(session: "tmacs-ui-4-" + String(UUID().uuidString.prefix(8)).lowercased())
         defer { Task { await h.cleanup() } }
         #expect(await h.until("one pane") { h.visiblePanes().count == 1 })
+        // On a slow machine tmux may still be at its initial 80x24 layout; wait for the first resize to land.
+        #expect(await h.until("filled the window", timeout: 20) { (h.visiblePanes().first?.frame.width ?? 0) > 900 })
         await h.pump(0.5)
         let before = try #require(h.visiblePanes().first).frame
 
@@ -221,6 +223,13 @@ struct WorkspaceSnapshotTests {
 
         #expect(h.window.firstResponder === pane.terminal.view, "active pane's terminal should hold keyboard focus without a click; first responder is \(String(describing: h.window.firstResponder))")
 
+        // Wait for the shell's prompt: input typed before the shell starts can be discarded on a slow machine.
+        for _ in 0..<100 {
+            let c = try await h.controller.client.capturePane(pane.terminal.id)
+            if c.lines.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { break }
+            await h.pump(0.1)
+        }
+        await h.pump(0.5)
         h.type("echo typed-$((40+2))\r")
         var found = false
         let deadline = Date().addingTimeInterval(8)

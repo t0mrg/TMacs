@@ -54,6 +54,9 @@ public final class TmuxSessionModel {
     }
 
     /// Coalesces refresh requests: at most one `list-windows` in flight, re-run if events landed meanwhile.
+    /// Re-reads the window list from tmux (for changes tmux does not announce, e.g. `swap-window` order).
+    public func requestRefresh() { refreshWindows() }
+
     private func refreshWindows() {
         guard !refreshing else { refreshAgain = true; return }
         refreshing = true

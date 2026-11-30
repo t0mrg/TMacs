@@ -104,7 +104,7 @@ final class PaneCanvasView: NSView {
             c.isHidden = false
             c.isActive = win.activePane == id
             c.isZoomed = win.isZoomed
-            c.alwaysShowChrome = MainActor.assumeIsolated { controller.chromeAlwaysVisible }
+            c.alwaysShowChrome = MainActor.assumeIsolated { controller.chromeAlwaysVisible } || (win.isZoomed && id == win.activePane)
             c.updateOutline()
             shown.insert(id)
         }
@@ -112,6 +112,7 @@ final class PaneCanvasView: NSView {
 
         dividers = win.isZoomed ? [] : LayoutGeometry.dividers(layout.root)
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     @MainActor private func container(for id: PaneID) -> PaneContainerView {
@@ -124,6 +125,7 @@ final class PaneCanvasView: NSView {
         c.onSplitDown = { [weak controller] in controller?.splitPane(id, sideBySide: false) }
         c.onZoom = { [weak controller] in controller?.toggleZoom(id) }
         c.onClose = { [weak controller] in controller?.closePane(id) }
+        c.onDrag = { [weak self] phase, event in self?.paneDrag(id, phase, event) }
         addSubview(c)
         containers[id] = c
         return c
@@ -181,6 +183,94 @@ final class PaneCanvasView: NSView {
             MainActor.assumeIsolated { self?.ensureFocus() }
         }
         Task { @MainActor in self.ensureFocus() }
+    }
+
+    // MARK: Dragging dividers (#40)
+
+    private var dividerDrag: (spec: DividerSpec, start: CGPoint, baseSize: Int)?
+
+    private func dividerFrame(_ d: DividerSpec) -> CGRect {
+        let cell = MainActor.assumeIsolated { controller.cell }
+        var r = LayoutGeometry.points(d.rect, cell: cell)
+        r.origin.x += origin.x; r.origin.y += origin.y
+        return r.insetBy(dx: d.axis == .horizontal ? -2 : 0, dy: d.axis == .vertical ? -2 : 0)
+    }
+
+    private func divider(at p: CGPoint) -> DividerSpec? { dividers.first { dividerFrame($0).contains(p) } }
+
+    override func resetCursorRects() {
+        for d in dividers { addCursorRect(dividerFrame(d), cursor: d.axis == .horizontal ? .resizeLeftRight : .resizeUpDown) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let d = divider(at: p), let base = MainActor.assumeIsolated({ controller.paneSize(d.before, axis: d.axis) }) {
+            dividerDrag = (d, p, base)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let drag = dividerDrag else { return super.mouseDragged(with: event) }
+        let p = convert(event.locationInWindow, from: nil)
+        let cell = MainActor.assumeIsolated { controller.cell }
+        let horizontal = drag.spec.axis == .horizontal
+        let delta = Int(((horizontal ? p.x - drag.start.x : p.y - drag.start.y) / (horizontal ? cell.width : cell.height)).rounded())
+        MainActor.assumeIsolated { controller.resizePane(drag.spec.before, axis: drag.spec.axis, to: max(1, drag.baseSize + delta)) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dividerDrag != nil { dividerDrag = nil } else { super.mouseUp(with: event) }
+    }
+
+    // MARK: Dragging panes (#41)
+
+    private var draggedPane: PaneID?
+    private let dropLayer = CALayer()
+
+    /// Which pane is under `p` (other than the dragged one) and which part of it.
+    func dropTarget(at p: CGPoint, excluding source: PaneID) -> (pane: PaneID, zone: WorkspaceController.DropZone, rect: CGRect)? {
+        guard let (id, c) = containers.first(where: { $0.key != source && !$0.value.isHidden && $0.value.frame.contains(p) }) else { return nil }
+        let f = c.frame
+        let u = (p.x - f.minX) / f.width, v = (p.y - f.minY) / f.height
+        if abs(u - 0.5) < 0.22 && abs(v - 0.5) < 0.22 { return (id, .center, f) }
+        let m = min(u, 1 - u, v, 1 - v)
+        if m == u { return (id, .left, CGRect(x: f.minX, y: f.minY, width: f.width / 2, height: f.height)) }
+        if m == 1 - u { return (id, .right, CGRect(x: f.midX, y: f.minY, width: f.width / 2, height: f.height)) }
+        if m == v { return (id, .top, CGRect(x: f.minX, y: f.minY, width: f.width, height: f.height / 2)) }
+        return (id, .bottom, CGRect(x: f.minX, y: f.midY, width: f.width, height: f.height / 2))
+    }
+
+    private func paneDrag(_ id: PaneID, _ phase: PaneGripView.Phase, _ event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        switch phase {
+        case .began:
+            draggedPane = id
+            if dropLayer.superlayer == nil, let layer {
+                dropLayer.zPosition = 100
+                dropLayer.cornerRadius = 6
+                layer.addSublayer(dropLayer)
+            }
+            dropLayer.isHidden = true
+        case .moved:
+            guard let src = draggedPane else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            if let t = dropTarget(at: p, excluding: src) {
+                dropLayer.frame = t.rect.insetBy(dx: 2, dy: 2)
+                dropLayer.backgroundColor = Theme.accent.withAlphaComponent(t.zone == .center ? 0.18 : 0.28).cgColor
+                dropLayer.borderColor = Theme.accent.cgColor
+                dropLayer.borderWidth = 2
+                dropLayer.isHidden = false
+            } else {
+                dropLayer.isHidden = true
+            }
+            CATransaction.commit()
+        case .ended:
+            defer { draggedPane = nil; dropLayer.isHidden = true }
+            guard let src = draggedPane, let t = dropTarget(at: p, excluding: src) else { return }
+            MainActor.assumeIsolated { controller.movePane(src, onto: t.pane, zone: t.zone) }
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
