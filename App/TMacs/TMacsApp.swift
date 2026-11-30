@@ -25,6 +25,8 @@ struct TMacsApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 720)
         .commands { WorkspaceCommands() }
+
+        Settings { PreferencesView() }
     }
 
     /// Developer hook: TMACS_AUTOCONNECT=1 with TMACS_HOST / TMACS_SESSION opens a workspace straight away.

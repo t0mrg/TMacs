@@ -67,6 +67,13 @@ final class PaneCanvasView: NSView {
 
     private var seenGeneration = 0
 
+    /// Re-colours the canvas and every pane container for the active theme.
+    @MainActor func applyTheme() {
+        layer?.backgroundColor = Theme.background.cgColor
+        for c in containers.values { c.applyTheme() }
+        needsDisplay = true
+    }
+
     @MainActor func apply(state: SessionState) {
         // A new tmux connection replaced the old one: its terminals are gone, so drop their views too.
         if controller.generation != seenGeneration {

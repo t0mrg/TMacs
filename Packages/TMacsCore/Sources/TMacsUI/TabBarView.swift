@@ -9,6 +9,7 @@ struct TabBarView: View {
     @State private var dropTarget: WindowID?
 
     var body: some View {
+        let _ = Preferences.shared.themeName   // re-render when the theme changes
         HStack(spacing: 4) {
             Color.clear.frame(width: leadingInset, height: 1)
             ForEach(controller.state.orderedWindows) { window in
@@ -52,17 +53,18 @@ struct TabBarView: View {
         .padding(.horizontal, 8)
         .frame(height: 34)
         .background(Color(nsColor: Theme.tabBarBackground))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
-        .environment(\.colorScheme, .dark)
+        .overlay(alignment: .bottom) { Rectangle().fill(TabPalette.text.opacity(0.08)).frame(height: 1) }
+        .environment(\.colorScheme, TabPalette.scheme)
         .ignoresSafeArea()
     }
 }
 
-/// Explicit colours: the tab bar is dark in every system appearance, so semantic (.primary/.secondary) colours are not used.
+/// Chrome colours derived from the active theme (read `Preferences.shared.themeName` in a view body to re-render on change).
 enum TabPalette {
-    static let text = Color(white: 0.93)
-    static let dim = Color(white: 0.62)
-    static let faint = Color(white: 0.45)
+    static var text: Color { Color(nsColor: Theme.scheme.textColor) }
+    static var dim: Color { Color(nsColor: Theme.scheme.dimColor) }
+    static var faint: Color { Color(nsColor: Theme.scheme.faintColor) }
+    static var scheme: ColorScheme { Theme.scheme.isDark ? .dark : .light }
 }
 
 private struct TabItem: View {
@@ -81,6 +83,7 @@ private struct TabItem: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
+        let _ = Preferences.shared.themeName
         HStack(spacing: 6) {
             Text("\(window.index + 1)")
                 .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -108,7 +111,7 @@ private struct TabItem: View {
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(TabPalette.dim)
                     .frame(width: 16, height: 16)
-                    .background(Circle().fill(Color.white.opacity(hovering ? 0.10 : 0)))
+                    .background(Circle().fill(TabPalette.text.opacity(hovering ? 0.12 : 0)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -117,7 +120,7 @@ private struct TabItem: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(isActive ? 0.11 : (hovering ? 0.05 : 0))))
+        .background(RoundedRectangle(cornerRadius: 7).fill(TabPalette.text.opacity(isActive ? 0.13 : (hovering ? 0.06 : 0))))
         .contentShape(RoundedRectangle(cornerRadius: 7))
         .overlay(alignment: .leading) {
             if isDropTarget { Capsule().fill(Color.accentColor).frame(width: 3, height: 20).offset(x: -3) }

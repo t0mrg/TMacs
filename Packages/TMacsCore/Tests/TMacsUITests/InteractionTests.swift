@@ -7,7 +7,7 @@ import TMacsCore
 private typealias Harness = WorkspaceSnapshotTests.Harness
 
 @MainActor
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+@Suite(.serialized, .serialUI, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
 struct InteractionTests {
     private func session(_ tag: String) -> String { "tmacs-int-\(tag)-" + String(UUID().uuidString.prefix(8)).lowercased() }
 
@@ -122,5 +122,34 @@ struct InteractionTests {
         #expect(await h.until("pane switched") { h.controller.state.activeWindow.flatMap { h.controller.state.windows[$0]?.activePane } != active })
         h.controller.closeActivePane()
         #expect(await h.until("closed") { self.frames(h).count == 1 })
+    }
+
+    @Test func changingThemeAndFontUpdatesTheOpenWorkspace() async throws {
+        let p = Preferences.shared
+        let saved = (p.themeName, p.fontSize)
+        defer { p.themeName = saved.0; p.fontSize = saved.1 }
+        let h = try Harness(session: session("theme"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        let oldCell = h.controller.cell
+
+        p.themeName = "Solarized Light"
+        let want = TerminalTheme.named("Solarized Light")
+        #expect(await h.until("recoloured") { h.window.backgroundColor == want.backgroundColor && h.window.appearance?.name == .aqua })
+        #expect(NSColor(cgColor: h.canvas!.layer!.backgroundColor!)?.usingColorSpace(.sRGB)?.isEqual(to: want.backgroundColor.usingColorSpace(.sRGB)!) == true)
+        #expect(h.visiblePanes().first?.terminal.view.nativeBackgroundColor == want.backgroundColor)
+
+        p.fontSize = 18
+        #expect(await h.until("cell size follows the font") { h.controller.cell.height > oldCell.height })
+        // The pane relaid out on the new grid and tmux was told the new size (allow for slow machines).
+        var matched = false, size: [String] = [], cols = 0, rows = 0
+        for _ in 0..<80 {
+            await h.pump(0.1)
+            guard let pane = h.visiblePanes().first else { continue }
+            cols = Int(pane.frame.width / h.controller.cell.width); rows = Int(pane.frame.height / h.controller.cell.height)
+            size = try await h.controller.client.send("display-message -p '#{window_width}x#{window_height}'")
+            if size.first == "\(cols)x\(rows)" { matched = true; break }
+        }
+        #expect(matched, "tmux \(size) vs view \(cols)x\(rows)")
     }
 }

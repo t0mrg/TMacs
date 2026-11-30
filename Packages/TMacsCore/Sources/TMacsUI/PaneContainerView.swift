@@ -78,6 +78,11 @@ final class PaneContainerView: NSView {
         else { chrome.alphaValue = target; grip.alphaValue = target }
     }
 
+    func applyTheme() {
+        layer?.backgroundColor = Theme.background.cgColor
+        updateOutline()
+    }
+
     /// Thin accent outline on the focused pane, drawn on top of the terminal.
     private let outline = CALayer()
     func updateOutline() {

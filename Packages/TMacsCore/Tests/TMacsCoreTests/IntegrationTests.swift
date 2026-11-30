@@ -122,6 +122,30 @@ struct IntegrationTests {
         #expect(model.state.activeWindow == model.state.orderedWindows.first?.id)
     }
 
+    @Test func captureIncludesScrollbackWhenAsked() async throws {
+        let sess = uniqueSession("tmacs-it-hist")
+        let (c, t) = try Self.connect(session: sess)
+        let events = c.events
+        await c.start()
+        defer { Task { await c.fire("kill-session -t \(sess)"); t.close() } }
+        let pane = try #require(try await c.send("list-panes -F '#{pane_id}'").first.flatMap { PaneID($0) })
+        let seen = Box()
+        let reader = Task { for await e in events { if case .output(_, let d) = e { seen.append(d) } } }
+        defer { reader.cancel() }
+        await c.sendInput(Array("seq 1 150; echo hist-done\r".utf8), to: pane)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, !seen.text.contains("\r\nhist-done\r\n") { try await Task.sleep(for: .milliseconds(100)) }
+
+        let screen = try await c.capturePane(pane)
+        let full = try await c.capturePane(pane, history: 1000)
+        #expect(screen.lines.count <= 50 && !screen.lines.contains("1"))
+        #expect(full.lines.count > screen.lines.count)
+        #expect(full.lines.contains("1") && full.lines.contains("150"))
+        // The visible screen is the tail of the full capture, and the cursor still refers to it.
+        #expect(Array(full.lines.suffix(screen.lines.count)) == screen.lines)
+        #expect(full.cursorY == screen.cursorY)
+    }
+
     @Test func attachToMissingSessionEndsStream() async throws {
         let cmd = SSHCommand(host: "tmacs-test", sshConfigPath: Self.config, mode: .attach(session: "does-not-exist"))
         let t = try PTYTransport(executable: SSHCommand.executable, arguments: cmd.arguments())
