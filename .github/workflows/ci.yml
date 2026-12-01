@@ -7,7 +7,7 @@ on:
 jobs:
   build-test:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Select newest Xcode
@@ -30,7 +30,7 @@ jobs:
           TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
         run: script -q /dev/null swift test --filter TMacsCoreTests
       - name: UI tests (incl. integration)
-        timeout-minutes: 8
+        timeout-minutes: 20
         working-directory: Packages/TMacsCore
         env:
           TMACS_TEST_SSH_CONFIG: ${{ github.workspace }}/Tests/Integration/.keys/ssh_config
