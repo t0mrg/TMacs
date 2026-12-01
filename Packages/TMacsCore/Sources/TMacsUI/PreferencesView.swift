@@ -48,6 +48,12 @@ private struct AppearancePane: View {
                     Text("\(Int((prefs.windowOpacity * 100).rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
                 }
                 Toggle("Blur background", isOn: $prefs.windowBlur).disabled(prefs.windowOpacity >= 0.999)
+                HStack {
+                    Text("Text contrast")
+                    Slider(value: $prefs.textContrast, in: 1...7)
+                    Text(prefs.textContrast <= 1.05 ? "Off" : String(format: "%.1f", prefs.textContrast)).monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                .help("Lightens or darkens text a program colours too close to its background, so it stays readable in every theme.")
                 Text("Preview").font(.headline).padding(.top, 6)
                 Preview(themeName: prefs.themeName, fontName: prefs.fontName, size: prefs.fontSize)
                 Spacer()

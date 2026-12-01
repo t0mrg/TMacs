@@ -261,4 +261,69 @@ struct InteractionTests {
         #expect(WindowDragView.doubleClickAction(for: "Minimize") == .minimize)
         #expect(WindowDragView.doubleClickAction(for: "None") == .none)
     }
+
+    /// Renders the canvas (plain AppKit drawing, so cacheDisplay is faithful) and checks the pixels: gutter colour,
+    /// a border just outside each pane, and an accent ring on the active pane.
+    @Test func panesHaveVisibleBordersInTheGutter() async throws {
+        let p = Preferences.shared
+        let saved = (p.themeName, p.windowOpacity)
+        defer { p.themeName = saved.0; p.windowOpacity = saved.1 }
+        p.windowOpacity = 1
+        let h = try Harness(session: session("border"))
+        defer { Task { await h.cleanup() } }
+        #expect(await h.until("pane") { h.visiblePanes().count == 1 })
+        let a = try #require(h.visiblePanes().first?.terminal.id)
+        h.controller.splitPane(a, sideBySide: true)
+        #expect(await h.until("two") { self.frames(h).count == 2 && h.visiblePanes().count == 2 })
+        await h.pump(0.6)
+        let canvas = try #require(h.canvas)
+
+        // The canvas bitmap holds sRGB values directly; read them raw (converting would shift them).
+        func pixel(_ rep: NSBitmapImageRep, _ x: Int, _ y: Int) -> UInt32 {
+            let c = rep.colorAt(x: x, y: y)!
+            return (UInt32((c.redComponent * 255).rounded()) << 16) | (UInt32((c.greenComponent * 255).rounded()) << 8) | UInt32((c.blueComponent * 255).rounded())
+        }
+        func near(_ a: UInt32, _ b: UInt32, tolerance: Int = 6) -> Bool {
+            [(16 as UInt32), 8, 0].allSatisfy { abs(Int((a >> $0) & 0xff) - Int((b >> $0) & 0xff)) <= tolerance }
+        }
+        func rgb(_ c: NSColor) -> UInt32 {
+            let s = c.usingColorSpace(.sRGB)!
+            return (UInt32((s.redComponent * 255).rounded()) << 16) | (UInt32((s.greenComponent * 255).rounded()) << 8) | UInt32((s.blueComponent * 255).rounded())
+        }
+
+        for name in ["TMacs Dark", "Solarized Light"] {
+            p.themeName = name
+            await h.pump(0.5)
+            let theme = TerminalTheme.named(name)
+            let rep = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / canvas.bounds.width
+            func pxAt(_ x: CGFloat, _ y: CGFloat) -> UInt32 { pixel(rep, Int(x * scale), Int(y * scale)) }
+
+            let panes = h.visiblePanes()
+            let active = try #require(panes.first { $0.isActive })
+            let other = try #require(panes.first { !$0.isActive })
+            // Gutter between the panes (middle of the gap) and the outer margin.
+            let left = panes.min { $0.frame.minX < $1.frame.minX }!, right = panes.max { $0.frame.minX < $1.frame.minX }!
+            let gapX = (left.frame.maxX + right.frame.minX) / 2
+            let gapPx = pxAt(gapX, left.frame.midY), marginPx = pxAt(4, 4)
+            let gutterRGB = rgb(theme.gutterColor), borderRGB = rgb(theme.borderColor)
+            // The accent colour is dynamic: resolve it the way the canvas draws it (in its own appearance).
+            nonisolated(unsafe) var accentRGB: UInt32 = 0
+            canvas.effectiveAppearance.performAsCurrentDrawingAppearance { accentRGB = rgb(Theme.accent) }
+            let gapOK = near(gapPx, gutterRGB), marginOK = near(marginPx, gutterRGB)
+            #expect(gapOK, "\(name): gap colour \(String(gapPx, radix: 16)) want \(String(gutterRGB, radix: 16))")
+            #expect(marginOK, "\(name): outer margin \(String(marginPx, radix: 16))")
+            // Border: one pixel outside the inactive pane's edge.
+            let edge = other === left ? other.frame.maxX : other.frame.minX - 1
+            let borderPx = pxAt(edge + 0.25, other.frame.midY)
+            let borderOK = near(borderPx, borderRGB, tolerance: 12)
+            #expect(borderOK, "\(name): inactive pane border \(String(borderPx, radix: 16)) want \(String(borderRGB, radix: 16))")
+            // Accent ring outside the active pane.
+            let ringX = active === left ? active.frame.minX - 1.5 : active.frame.maxX + 1.5
+            let ringPx = pxAt(ringX, active.frame.midY)
+            let ringOK = near(ringPx, accentRGB, tolerance: 24)
+            #expect(ringOK, "\(name): active pane ring \(String(ringPx, radix: 16)) want \(String(accentRGB, radix: 16))")
+        }
+    }
 }

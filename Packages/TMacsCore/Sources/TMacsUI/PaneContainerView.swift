@@ -83,14 +83,6 @@ final class PaneContainerView: NSView {
         updateOutline()
     }
 
-    /// Thin accent outline on the focused pane, drawn on top of the terminal.
-    private let outline = CALayer()
-    func updateOutline() {
-        guard let layer else { return }
-        if outline.superlayer == nil { layer.addSublayer(outline) }
-        outline.frame = bounds
-        outline.borderWidth = isActive ? 1 : 0
-        outline.borderColor = Theme.accent.withAlphaComponent(0.55).cgColor
-        outline.zPosition = 10
-    }
+    /// The pane border is drawn by the canvas in the gutter around the pane (so it never covers terminal text).
+    func updateOutline() { superview?.needsDisplay = true }
 }

@@ -25,6 +25,8 @@ public final class Preferences {
     public var windowOpacity: Double { didSet { save(windowOpacity, "windowOpacity"); push() } }
     /// Blur what is behind a translucent window.
     public var windowBlur: Bool { didSet { save(windowBlur, "windowBlur"); push() } }
+    /// Minimum contrast ratio between text and its background (1 = leave colours as programs set them).
+    public var textContrast: Double { didSet { save(textContrast, "textContrast") } }
     public var optionAsMeta: Bool { didSet { save(optionAsMeta, "optionAsMeta") } }
     public var confirmClose: Bool { didSet { save(confirmClose, "confirmClose") } }
 
@@ -41,6 +43,8 @@ public final class Preferences {
         let op = defaults.object(forKey: "windowOpacity") as? Double ?? 1
         windowOpacity = min(1, max(0.3, op))
         windowBlur = defaults.object(forKey: "windowBlur") as? Bool ?? true
+        let tc = defaults.object(forKey: "textContrast") as? Double ?? 4.5
+        textContrast = min(7, max(1, tc))
         optionAsMeta = defaults.object(forKey: "optionAsMeta") as? Bool ?? true
         confirmClose = defaults.object(forKey: "confirmClose") as? Bool ?? false
         push()
@@ -53,7 +57,7 @@ public final class Preferences {
 
     public func resetToDefaults() {
         themeName = TerminalTheme.tmacsDark.id; fontName = ""; fontSize = 13
-        windowOpacity = 1; windowBlur = true; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
+        windowOpacity = 1; windowBlur = true; textContrast = 4.5; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
     }
 
     /// Installed fixed-width font families (computed once; this walks every font).
