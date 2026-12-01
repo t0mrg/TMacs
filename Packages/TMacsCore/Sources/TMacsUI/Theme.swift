@@ -31,18 +31,30 @@ public struct TerminalTheme: Identifiable, Equatable, Sendable {
         isBlack ? (backgroundColor.blended(withFraction: 0.09, of: .white) ?? backgroundColor)
                 : (backgroundColor.blended(withFraction: isDark ? 0.35 : 0.06, of: .black) ?? backgroundColor)
     }
-    /// The gutter around and between panes: clearly different from the pane background so panes read as separate.
-    public var gutterColor: NSColor { Self.color(gutterRGB) }
-    /// Line drawn round each pane: strong against both the pane and the gutter.
-    public var borderColor: NSColor { Self.color(borderRGB) }
+    /// How strongly panes are separated by default (0 = subtle, 1 = very strong); see `Preferences.paneContrast`.
+    public static let defaultSeparation = 0.6
 
-    var gutterRGB: UInt32 {
-        Self.firstBlend(from: bg, toward: fg, fractions: stride(from: 0.10, through: 0.60, by: 0.01)) { Self.contrast($0, bg) >= 1.3 }
+    /// The gutter around and between panes: clearly different from the pane background so panes read as separate.
+    public var gutterColor: NSColor { gutterColor(separation: Self.defaultSeparation) }
+    /// Line drawn round each pane: strong against both the pane and the gutter.
+    public var borderColor: NSColor { borderColor(separation: Self.defaultSeparation) }
+    public func gutterColor(separation: Double) -> NSColor { Self.color(gutterRGB(separation: separation)) }
+    public func borderColor(separation: Double) -> NSColor { Self.color(borderRGB(separation: separation)) }
+
+    /// Gutter contrast against the pane background: 1.15:1 at separation 0 up to 3:1 at 1 (more would leave no room for a border that stands out from it).
+    func gutterRGB(separation: Double) -> UInt32 {
+        let want = 1.15 + 1.85 * min(1, max(0, separation))
+        return Self.firstBlend(from: bg, toward: fg, fractions: stride(from: 0.05, through: 0.80, by: 0.01)) { Self.contrast($0, bg) >= want }
     }
-    var borderRGB: UInt32 {
-        let gutter = gutterRGB
-        return Self.firstBlend(from: bg, toward: fg, fractions: stride(from: 0.40, through: 1.0, by: 0.02)) {
-            Self.contrast($0, bg) >= 3.4 && Self.contrast($0, gutter) >= 2.4
+    /// Border contrast: 3:1 (vs the pane) and 2.2:1 (vs the gutter) at separation 0, up to 9:1 and 3.5:1 at 1.
+    func borderRGB(separation: Double) -> UInt32 {
+        let t = min(1, max(0, separation))
+        let gutter = gutterRGB(separation: separation)
+        let vsPane = 3.0 + 6.0 * t, vsGutter = 2.2 + 1.3 * t
+        // Toward pure white/black rather than the text colour: some themes' text is too close to their background
+        // to leave room for a border that stands out from the gutter.
+        return Self.firstBlend(from: bg, toward: isDark ? 0xFFFFFF : 0x000000, fractions: stride(from: 0.10, through: 1.0, by: 0.01)) {
+            Self.contrast($0, bg) >= vsPane && Self.contrast($0, gutter) >= vsGutter
         }
     }
 
@@ -59,7 +71,6 @@ public struct TerminalTheme: Identifiable, Equatable, Sendable {
         }
         return result
     }
-    public var dividerColor: NSColor { borderColor }
     /// Text colours for chrome over `tabBarColor`.
     public var textColor: NSColor { foregroundColor.blended(withFraction: 0.05, of: backgroundColor) ?? foregroundColor }
     public var dimColor: NSColor { foregroundColor.blended(withFraction: 0.40, of: backgroundColor) ?? foregroundColor }
@@ -142,11 +153,12 @@ public enum Theme {
     nonisolated(unsafe) private static var _fontSize: CGFloat = 13
     nonisolated(unsafe) private static var _opacity: CGFloat = 1
     nonisolated(unsafe) private static var _blur = true
+    nonisolated(unsafe) private static var _separation = TerminalTheme.defaultSeparation
 
     public static var scheme: TerminalTheme { lock.withLock { _scheme } }
 
-    static func update(scheme: TerminalTheme, fontName: String, fontSize: CGFloat, opacity: CGFloat, blur: Bool) {
-        lock.withLock { _scheme = scheme; _fontName = fontName; _fontSize = fontSize; _opacity = opacity; _blur = blur }
+    static func update(scheme: TerminalTheme, fontName: String, fontSize: CGFloat, opacity: CGFloat, blur: Bool, separation: Double) {
+        lock.withLock { _scheme = scheme; _fontName = fontName; _fontSize = fontSize; _opacity = opacity; _blur = blur; _separation = separation }
     }
 
     /// Window background opacity (1 = opaque). Below 1 the window is see-through, blurred if `blur` is on.
@@ -157,9 +169,10 @@ public enum Theme {
     /// Theme background including the window opacity (what terminals and bars paint).
     public static var background: NSColor { scheme.backgroundColor.withAlphaComponent(opacity) }
     public static var foreground: NSColor { scheme.foregroundColor }
-    public static var divider: NSColor { scheme.borderColor }
+    public static var separation: Double { lock.withLock { _separation } }
+    public static var divider: NSColor { scheme.borderColor(separation: separation) }
     /// Gutter colour (with window opacity applied).
-    public static var gutter: NSColor { scheme.gutterColor.withAlphaComponent(opacity) }
+    public static var gutter: NSColor { scheme.gutterColor(separation: separation).withAlphaComponent(opacity) }
     public static let accent = NSColor.controlAccentColor
     public static var tabBarBackground: NSColor { scheme.tabBarColor.withAlphaComponent(opacity) }
 

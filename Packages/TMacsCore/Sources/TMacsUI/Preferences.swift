@@ -27,6 +27,8 @@ public final class Preferences {
     public var windowBlur: Bool { didSet { save(windowBlur, "windowBlur"); push() } }
     /// Minimum contrast ratio between text and its background (1 = leave colours as programs set them).
     public var textContrast: Double { didSet { save(textContrast, "textContrast") } }
+    /// How strongly panes are separated by the gutter and their borders: 0 (subtle) to 1 (very strong).
+    public var paneContrast: Double { didSet { save(paneContrast, "paneContrast"); push() } }
     public var optionAsMeta: Bool { didSet { save(optionAsMeta, "optionAsMeta") } }
     public var confirmClose: Bool { didSet { save(confirmClose, "confirmClose") } }
 
@@ -43,6 +45,7 @@ public final class Preferences {
         let op = defaults.object(forKey: "windowOpacity") as? Double ?? 1
         windowOpacity = min(1, max(0.3, op))
         windowBlur = defaults.object(forKey: "windowBlur") as? Bool ?? true
+        paneContrast = min(1, max(0, defaults.object(forKey: "paneContrast") as? Double ?? TerminalTheme.defaultSeparation))
         let tc = defaults.object(forKey: "textContrast") as? Double ?? 4.5
         textContrast = min(7, max(1, tc))
         optionAsMeta = defaults.object(forKey: "optionAsMeta") as? Bool ?? true
@@ -53,11 +56,11 @@ public final class Preferences {
     public var theme: TerminalTheme { TerminalTheme.named(themeName) }
 
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
-    private func push() { Theme.update(scheme: theme, fontName: fontName, fontSize: CGFloat(fontSize), opacity: CGFloat(windowOpacity), blur: windowBlur) }
+    private func push() { Theme.update(scheme: theme, fontName: fontName, fontSize: CGFloat(fontSize), opacity: CGFloat(windowOpacity), blur: windowBlur, separation: paneContrast) }
 
     public func resetToDefaults() {
         themeName = TerminalTheme.tmacsDark.id; fontName = ""; fontSize = 13
-        windowOpacity = 1; windowBlur = true; textContrast = 4.5; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
+        windowOpacity = 1; windowBlur = true; textContrast = 4.5; paneContrast = TerminalTheme.defaultSeparation; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
     }
 
     /// Installed fixed-width font families (computed once; this walks every font).

@@ -147,7 +147,7 @@ public final class WorkspaceRootView: NSView {
     /// Pushes model changes into the AppKit canvas (the SwiftUI parts observe the controller themselves).
     private func observe() {
         withObservationTracking {
-            _ = (Preferences.shared.themeName, Preferences.shared.fontName, Preferences.shared.fontSize, Preferences.shared.windowOpacity, Preferences.shared.windowBlur)
+            _ = (Preferences.shared.themeName, Preferences.shared.fontName, Preferences.shared.fontSize, Preferences.shared.windowOpacity, Preferences.shared.windowBlur, Preferences.shared.paneContrast)
             applyTheme()
             controller.updateCellSize(CellMetrics.measure())
             canvas.apply(state: controller.state)

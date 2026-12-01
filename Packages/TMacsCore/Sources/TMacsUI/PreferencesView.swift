@@ -54,6 +54,12 @@ private struct AppearancePane: View {
                     Text(prefs.textContrast <= 1.05 ? "Off" : String(format: "%.1f", prefs.textContrast)).monospacedDigit().frame(width: 40, alignment: .trailing)
                 }
                 .help("Lightens or darkens text a program colours too close to its background, so it stays readable in every theme.")
+                HStack {
+                    Text("Pane separation")
+                    Slider(value: $prefs.paneContrast, in: 0...1)
+                    Text("\(Int((prefs.paneContrast * 100).rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
+                .help("How clearly the gutter and borders set panes apart. Raise it if inactive panes blend together.")
                 Text("Preview").font(.headline).padding(.top, 6)
                 Preview(themeName: prefs.themeName, fontName: prefs.fontName, size: prefs.fontSize)
                 Spacer()

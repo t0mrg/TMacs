@@ -17,7 +17,7 @@ import TMacsCore
         let d = freshDefaults()
         let p = Preferences(defaults: d)
         #expect(p.themeName == "TMacs Dark" && p.fontName == "" && p.fontSize == 13 && p.scrollbackLines == 10_000)
-        #expect(p.cursorShape == .block && p.cursorBlink && p.optionAsMeta && !p.confirmClose)
+        #expect(p.cursorShape == .block && p.cursorBlink && p.optionAsMeta && !p.confirmClose && p.paneContrast == TerminalTheme.defaultSeparation)
         p.themeName = "Nord"; p.fontSize = 15; p.cursorShape = .bar; p.scrollbackLines = 50_000; p.confirmClose = true
         let q = Preferences(defaults: d)
         #expect(q.themeName == "Nord" && q.fontSize == 15 && q.cursorShape == .bar && q.scrollbackLines == 50_000 && q.confirmClose)
@@ -76,6 +76,27 @@ import TMacsCore
             #expect(TerminalTheme.contrast(border, gutter) >= 2.2, "\(t.id): pane border vs gutter")
             #expect(TerminalTheme.contrast(border, bg) >= 3.0, "\(t.id): pane border vs pane")
             #expect(TerminalTheme.contrast(rgb(t.tabBarColor), bg) >= 1.1, "\(t.id): tab bar vs pane")
+        }
+    }
+
+    @Test func paneSeparationSliderStrengthensGutterAndBorders() {
+        func rgb(_ c: NSColor) -> UInt32 {
+            let s = c.usingColorSpace(.sRGB)!
+            return (UInt32((s.redComponent * 255).rounded()) << 16) | (UInt32((s.greenComponent * 255).rounded()) << 8) | UInt32((s.blueComponent * 255).rounded())
+        }
+        for t in TerminalTheme.all {
+            var last: (gutter: Double, border: Double) = (0, 0)
+            for sep in [0.0, 0.3, 0.6, 1.0] {
+                let g = rgb(t.gutterColor(separation: sep)), b = rgb(t.borderColor(separation: sep))
+                let gutter = TerminalTheme.contrast(g, t.bg), border = TerminalTheme.contrast(b, g)
+                #expect(gutter >= last.gutter - 0.01 && border >= last.border - 0.01, "\(t.id) at \(sep): gutter \(gutter) border \(border) should not weaken")
+                last = (gutter, border)
+            }
+            // The default is clearly visible; the maximum is strong.
+            let d = rgb(t.gutterColor(separation: 0.6))
+            #expect(TerminalTheme.contrast(d, t.bg) >= 2.0, "\(t.id) default gutter")
+            #expect(TerminalTheme.contrast(rgb(t.borderColor(separation: 0.6)), d) >= 2.9, "\(t.id) default border vs gutter")
+            #expect(TerminalTheme.contrast(rgb(t.gutterColor(separation: 1)), t.bg) >= 2.9, "\(t.id) max gutter")
         }
     }
 
