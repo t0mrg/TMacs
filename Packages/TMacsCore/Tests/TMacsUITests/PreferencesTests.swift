@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import SwiftTerm
 import TMacsCore
 @testable import TMacsUI
 
@@ -17,6 +18,7 @@ import TMacsCore
         let d = freshDefaults()
         let p = Preferences(defaults: d)
         #expect(p.themeName == "TMacs Dark" && p.fontName == "" && p.fontSize == 13 && p.scrollbackLines == 10_000)
+        #expect(p.bell == .off, "the bell must be off by default")
         #expect(p.cursorShape == .block && p.cursorBlink && p.optionAsMeta && !p.confirmClose && p.paneContrast == TerminalTheme.defaultSeparation)
         p.themeName = "Nord"; p.fontSize = 15; p.cursorShape = .bar; p.scrollbackLines = 50_000; p.confirmClose = true
         let q = Preferences(defaults: d)
@@ -108,6 +110,26 @@ import TMacsCore
         #expect(Theme.font.familyName == "Menlo" && Theme.font.pointSize == 17)
         Preferences.shared.fontName = "No Such Font"
         #expect(Theme.font.isFixedPitch)   // falls back to the system monospaced font
+    }
+
+    @Test func bellIsSilentByDefaultAndFollowsTheSetting() async throws {
+        _ = NSApplication.shared
+        let p = Preferences.shared
+        let saved = p.bell
+        defer { p.bell = saved }
+        p.bell = .off
+        let t = PaneTerminal(id: PaneID(1))
+        #expect(t.view.bellStyle == .none)
+        for (mode, style) in [(Preferences.BellMode.sound, BellStyle.sound), (.visual, .visual), (.both, .soundAndVisual), (.off, .none)] {
+            p.bell = mode
+            for _ in 0..<50 where t.view.bellStyle != style { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(t.view.bellStyle == style, "\(mode)")
+        }
+        // Unknown stored values fall back to off.
+        let d = UserDefaults(suiteName: "tmacs-bell-" + UUID().uuidString)!
+        d.set("loud", forKey: "bell")
+        #expect(Preferences(defaults: d).bell == .off)
+        Preferences.shared.themeName = Preferences.shared.themeName
     }
 
     @Test func terminalFollowsPreferences() async throws {
