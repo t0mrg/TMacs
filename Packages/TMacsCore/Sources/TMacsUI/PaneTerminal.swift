@@ -34,6 +34,10 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
         view.nativeBackgroundColor = Theme.background
         view.nativeForegroundColor = t.foregroundColor
         view.installColors(t.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 0xff), green8: UInt16(($0 >> 8) & 0xff), blue8: UInt16($0 & 0xff)) })
+        view.minimumContrastRatio = CGFloat(p.textContrast)
+        view.selectedTextBackgroundColor = t.selectionColor
+        view.selectedTextForegroundColor = t.foregroundColor
+        view.caretColor = t.foregroundColor
         view.optionAsMetaKey = p.optionAsMeta
         view.changeScrollback(p.scrollbackLines)
         switch (p.cursorShape, p.cursorBlink) {
@@ -49,7 +53,7 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
     private func observeAppearance() {
         withObservationTracking {
             let p = Preferences.shared
-            _ = (p.themeName, p.fontName, p.fontSize, p.cursorShape, p.cursorBlink, p.scrollbackLines, p.optionAsMeta, p.windowOpacity)
+            _ = (p.themeName, p.fontName, p.fontSize, p.cursorShape, p.cursorBlink, p.scrollbackLines, p.optionAsMeta, p.windowOpacity, p.textContrast)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

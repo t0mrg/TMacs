@@ -280,22 +280,28 @@ final class PaneCanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Fill only the gaps: bounds minus the panes (even-odd), so a translucent background is not painted twice.
+        // The gutter (bounds minus the panes, even-odd) is a distinct colour so panes read as separate cards, and it is
+        // the only thing painted here: the panes paint themselves, so translucency is never applied twice.
+        let panes = containers.values.filter { !$0.isHidden }
         let gaps = NSBezierPath(rect: bounds)
-        for c in containers.values where !c.isHidden { gaps.appendRect(c.frame) }
+        for c in panes { gaps.appendRect(c.frame) }
         gaps.windingRule = .evenOdd
-        Theme.background.setFill()
+        Theme.gutter.setFill()
         gaps.fill()
-        let cell = MainActor.assumeIsolated { controller.cell }
-        Theme.divider.setFill()
-        for d in dividers {
-            var r = LayoutGeometry.points(d.rect, cell: cell)
-            r.origin.x += origin.x; r.origin.y += origin.y
-            // A hairline centred in tmux's one-cell gap.
-            let line = d.axis == .horizontal
-                ? CGRect(x: r.midX - 0.5, y: r.minY, width: 1, height: r.height)
-                : CGRect(x: r.minX, y: r.midY - 0.5, width: r.width, height: 1)
-            line.fill()
+        // A 1pt border just outside every pane, and a 2pt accent border round the active one. Drawn in the gutter so
+        // it never covers terminal text.
+        for c in panes {
+            let rect = c.frame
+            Theme.divider.setStroke()
+            let outer = NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5))
+            outer.lineWidth = 1
+            outer.stroke()
+            if c.isActive {
+                Theme.accent.setStroke()
+                let ring = NSBezierPath(rect: rect.insetBy(dx: -2, dy: -2))
+                ring.lineWidth = 2
+                ring.stroke()
+            }
         }
     }
 }

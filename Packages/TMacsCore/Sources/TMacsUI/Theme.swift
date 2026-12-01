@@ -6,27 +6,107 @@ public struct TerminalTheme: Identifiable, Equatable, Sendable {
     public let id: String
     public let isDark: Bool
     let bg: UInt32, fg: UInt32
-    /// The 16 ANSI colours (0-7 normal, 8-15 bright), as 0xRRGGBB.
+    /// The 16 ANSI colours (0-7 normal, 8-15 bright), as 0xRRGGBB, already adjusted to be readable on `bg`.
     public let ansi: [UInt32]
+
+    /// Every ANSI colour is moved (only as far as needed) to at least this contrast against the background, so
+    /// "white" is not invisible on a light theme nor "black" on a dark one.
+    static let minimumANSIContrast = 3.0
+    /// The default text colour is nudged to at least this contrast (WCAG AAA) against the background.
+    static let minimumTextContrast = 7.0
+
+    init(id: String, isDark: Bool, bg: UInt32, fg: UInt32, ansi: [UInt32]) {
+        self.id = id; self.isDark = isDark; self.bg = bg
+        self.fg = Self.ensureContrast(fg, against: bg, atLeast: Self.minimumTextContrast)
+        self.ansi = ansi.map { Self.ensureContrast($0, against: bg, atLeast: Self.minimumANSIContrast) }
+    }
 
     public var name: String { id }
     public var backgroundColor: NSColor { Self.color(bg) }
     public var foregroundColor: NSColor { Self.color(fg) }
     public var ansiColors: [NSColor] { ansi.map(Self.color) }
 
-    /// Tab bar: a little further from the foreground than the terminal background.
-    public var tabBarColor: NSColor { backgroundColor.blended(withFraction: isDark ? 0.35 : 0.06, of: .black) ?? backgroundColor }
-    public var dividerColor: NSColor { backgroundColor.blended(withFraction: 0.22, of: foregroundColor) ?? foregroundColor }
+    /// Tab bar: distinct from the terminal background (darker, or lighter when the background is already black).
+    public var tabBarColor: NSColor {
+        isBlack ? (backgroundColor.blended(withFraction: 0.09, of: .white) ?? backgroundColor)
+                : (backgroundColor.blended(withFraction: isDark ? 0.35 : 0.06, of: .black) ?? backgroundColor)
+    }
+    /// The gutter around and between panes: clearly different from the pane background so panes read as separate.
+    public var gutterColor: NSColor { Self.color(gutterRGB) }
+    /// Line drawn round each pane: strong against both the pane and the gutter.
+    public var borderColor: NSColor { Self.color(borderRGB) }
+
+    var gutterRGB: UInt32 {
+        Self.firstBlend(from: bg, toward: fg, fractions: stride(from: 0.10, through: 0.60, by: 0.01)) { Self.contrast($0, bg) >= 1.3 }
+    }
+    var borderRGB: UInt32 {
+        let gutter = gutterRGB
+        return Self.firstBlend(from: bg, toward: fg, fractions: stride(from: 0.40, through: 1.0, by: 0.02)) {
+            Self.contrast($0, bg) >= 3.4 && Self.contrast($0, gutter) >= 2.4
+        }
+    }
+
+    /// Mixes `from` toward `toward` by the first fraction that satisfies `accept` (or the last one tried).
+    static func firstBlend(from: UInt32, toward: UInt32, fractions: StrideThrough<Double>, accept: (UInt32) -> Bool) -> UInt32 {
+        var result = from
+        for f in fractions {
+            func ch(_ shift: UInt32) -> UInt32 {
+                let a = Double((from >> shift) & 0xff), b = Double((toward >> shift) & 0xff)
+                return UInt32((a + (b - a) * f).rounded())
+            }
+            result = (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            if accept(result) { return result }
+        }
+        return result
+    }
+    public var dividerColor: NSColor { borderColor }
     /// Text colours for chrome over `tabBarColor`.
     public var textColor: NSColor { foregroundColor.blended(withFraction: 0.05, of: backgroundColor) ?? foregroundColor }
     public var dimColor: NSColor { foregroundColor.blended(withFraction: 0.40, of: backgroundColor) ?? foregroundColor }
     public var faintColor: NSColor { foregroundColor.blended(withFraction: 0.60, of: backgroundColor) ?? foregroundColor }
+    /// Selection highlight and the text drawn on it.
+    public var selectionColor: NSColor { backgroundColor.blended(withFraction: 0.35, of: foregroundColor) ?? foregroundColor }
+
+    private var isBlack: Bool { bg == 0x000000 }
 
     static func color(_ rgb: UInt32) -> NSColor {
         NSColor(srgbRed: CGFloat((rgb >> 16) & 0xff) / 255, green: CGFloat((rgb >> 8) & 0xff) / 255, blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
     }
 
-    public static let tmacsDark = TerminalTheme(id: "TMacs Dark", isDark: true, bg: 0x1E2025, fg: 0xD6DBE6, ansi: [
+    // MARK: Contrast (WCAG relative luminance)
+
+    static func luminance(_ rgb: UInt32) -> Double {
+        func lin(_ v: UInt32) -> Double { let c = Double(v) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin((rgb >> 16) & 0xff) + 0.7152 * lin((rgb >> 8) & 0xff) + 0.0722 * lin(rgb & 0xff)
+    }
+
+    public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// Moves `color` away from `background` (toward black or white, whichever reaches the ratio) just far enough.
+    static func ensureContrast(_ color: UInt32, against background: UInt32, atLeast ratio: Double) -> UInt32 {
+        guard contrast(color, background) < ratio else { return color }
+        func mix(_ target: UInt32, _ t: Double) -> UInt32 {
+            func ch(_ shift: UInt32) -> UInt32 {
+                let a = Double((color >> shift) & 0xff), b = Double((target >> shift) & 0xff)
+                return UInt32((a + (b - a) * t).rounded())
+            }
+            return (ch(16) << 16) | (ch(8) << 8) | ch(0)
+        }
+        // Prefer the direction away from the background; fall back to the other if it cannot reach the ratio.
+        let towardWhite = luminance(background) < 0.5
+        for target in (towardWhite ? [UInt32(0xFFFFFF), 0x000000] : [UInt32(0x000000), 0xFFFFFF]) {
+            guard contrast(target, background) >= ratio else { continue }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<20 { let m = (lo + hi) / 2; if contrast(mix(target, m), background) >= ratio { hi = m } else { lo = m } }
+            return mix(target, hi)
+        }
+        return color
+    }
+
+    public static let tmacsDark = TerminalTheme(id: "TMacs Dark", isDark: true, bg: 0x000000, fg: 0xE2E6EE, ansi: [
         0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
         0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF])
     static let solarized: [UInt32] = [
@@ -77,7 +157,9 @@ public enum Theme {
     /// Theme background including the window opacity (what terminals and bars paint).
     public static var background: NSColor { scheme.backgroundColor.withAlphaComponent(opacity) }
     public static var foreground: NSColor { scheme.foregroundColor }
-    public static var divider: NSColor { scheme.dividerColor }
+    public static var divider: NSColor { scheme.borderColor }
+    /// Gutter colour (with window opacity applied).
+    public static var gutter: NSColor { scheme.gutterColor.withAlphaComponent(opacity) }
     public static let accent = NSColor.controlAccentColor
     public static var tabBarBackground: NSColor { scheme.tabBarColor.withAlphaComponent(opacity) }
 

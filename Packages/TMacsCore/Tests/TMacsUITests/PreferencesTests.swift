@@ -47,6 +47,38 @@ import TMacsCore
         #expect(TerminalTheme.named("nope") == .tmacsDark)
     }
 
+    @Test func paletteIsReadableInEveryTheme() {
+        for t in TerminalTheme.all {
+            let bg = t.bg
+            for (i, c) in t.ansi.enumerated() {
+                #expect(TerminalTheme.contrast(c, bg) >= TerminalTheme.minimumANSIContrast - 0.05,
+                        "\(t.id): ANSI \(i) (\(String(c, radix: 16))) has contrast \(TerminalTheme.contrast(c, bg)) on the background")
+            }
+            #expect(TerminalTheme.contrast(t.fg, bg) >= 7, "\(t.id) default text")
+        }
+        // The cases that were unreadable: white on a light theme, black on a dark one.
+        let light = TerminalTheme.named("Solarized Light"), dark = TerminalTheme.tmacsDark
+        #expect(TerminalTheme.contrast(light.ansi[7], light.bg) >= 3 && TerminalTheme.contrast(light.ansi[15], light.bg) >= 3)
+        #expect(TerminalTheme.contrast(dark.ansi[0], dark.bg) >= 3)
+        // Colours that were already readable are left alone.
+        #expect(dark.ansi[1] == 0xCD3131)
+    }
+
+    @Test func tmacsDarkIsBlackAndPanesStandOutFromTheirBorders() {
+        #expect(TerminalTheme.tmacsDark.bg == 0x000000)
+        func rgb(_ c: NSColor) -> UInt32 {
+            let s = c.usingColorSpace(.sRGB)!
+            return (UInt32((s.redComponent * 255).rounded()) << 16) | (UInt32((s.greenComponent * 255).rounded()) << 8) | UInt32((s.blueComponent * 255).rounded())
+        }
+        for t in TerminalTheme.all {
+            let gutter = rgb(t.gutterColor), border = rgb(t.borderColor), bg = t.bg
+            #expect(TerminalTheme.contrast(gutter, bg) >= 1.25, "\(t.id): gutter vs pane background")
+            #expect(TerminalTheme.contrast(border, gutter) >= 2.2, "\(t.id): pane border vs gutter")
+            #expect(TerminalTheme.contrast(border, bg) >= 3.0, "\(t.id): pane border vs pane")
+            #expect(TerminalTheme.contrast(rgb(t.tabBarColor), bg) >= 1.1, "\(t.id): tab bar vs pane")
+        }
+    }
+
     @Test func fontLookup() {
         #expect(!Preferences.monospacedFamilies.isEmpty)
         let saved = (Preferences.shared.fontName, Preferences.shared.fontSize)
@@ -67,5 +99,6 @@ import TMacsCore
         for _ in 0..<50 where t.view.nativeBackgroundColor != TerminalTheme.named("Solarized Light").backgroundColor { try await Task.sleep(for: .milliseconds(20)) }
         #expect(t.view.nativeBackgroundColor == TerminalTheme.named("Solarized Light").backgroundColor)
         #expect(t.view.nativeForegroundColor == TerminalTheme.named("Solarized Light").foregroundColor)
+        #expect(t.view.minimumContrastRatio == CGFloat(p.textContrast))
     }
 }
