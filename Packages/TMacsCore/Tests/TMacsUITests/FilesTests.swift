@@ -406,12 +406,12 @@ struct RemoteFileWindowLayoutTests {
         window.orderFront(nil)
         defer { window.orderOut(nil) }
 
-        var text: NSTextView?
+        var text: EditorTextView?
         for _ in 0..<200 {
             WorkspaceSnapshotTests.Harness.spin(0.05)
             try await Task.sleep(for: .milliseconds(10))
             hosting.layoutSubtreeIfNeeded()
-            text = find(NSTextView.self, in: hosting)
+            text = find(EditorTextView.self, in: hosting)
             if text != nil, text!.string.contains("line of code") { break }
         }
         let tv = try #require(text, "the code view never appeared")
