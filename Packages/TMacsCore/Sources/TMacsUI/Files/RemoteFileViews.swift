@@ -4,11 +4,43 @@ import SwiftUI
 import TMacsCore
 import WebKit
 
-/// The remote file window: directory list on the left, the file on the right.
+/// Lets menu commands reach the model of the key remote file window.
+struct RemoteViewerFocusKey: FocusedValueKey { typealias Value = RemoteViewerModel }
+extension FocusedValues {
+    var remoteViewer: RemoteViewerModel? {
+        get { self[RemoteViewerFocusKey.self] }
+        set { self[RemoteViewerFocusKey.self] = newValue }
+    }
+}
+
+/// Menu commands for the remote file window: saving and editing.
+public struct RemoteFileCommands: Commands {
+    @FocusedValue(\.remoteViewer) private var viewer
+    public init() {}
+
+    public var body: some Commands {
+        CommandMenu("Remote File") {
+            Button("Save") { if let v = viewer, let d = v.active { Task { await v.save(d) } } }
+                .keyboardShortcut("s").disabled(!(viewer?.active?.isDirty ?? false))
+            Button("Revert to Saved") { if let v = viewer, let d = v.active { Task { await v.revert(d) } } }
+                .disabled(viewer?.active == nil)
+            Divider()
+            Button(viewer?.active?.isEditing == true ? "Stop Editing" : "Edit") {
+                if let v = viewer, let d = v.active { if d.isEditing { v.endEditing(d) } else { v.beginEditing(d) } }
+            }
+            .keyboardShortcut("e").disabled(!(viewer?.active?.canEdit ?? false))
+            Button("Reload") { if let v = viewer { Task { await v.reload() } } }
+                .keyboardShortcut("r", modifiers: [.command, .option]).disabled(viewer == nil)
+        }
+    }
+}
+
+/// The remote file window: directory list on the left; tabs, the file and (optionally) an editor on the right.
 public struct RemoteFileView: View {
     @State private var model: RemoteViewerModel
     private let request: RemoteFileRequest
     @State private var pathText = ""
+    @State private var closing: OpenDocument?
 
     public init(request: RemoteFileRequest, probe: SSHProbe) {
         self.request = request
@@ -19,16 +51,29 @@ public struct RemoteFileView: View {
         let _ = Preferences.shared.themeName
         HSplitView {
             sidebar.frame(minWidth: 230, idealWidth: 290, maxWidth: 480)
-            detail.frame(minWidth: 380)
+            detail.frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 760, minHeight: 440)
         .navigationTitle(title)
         .task { await model.start(request) }
+        .task { await model.watch() }
+        .focusedSceneValue(\.remoteViewer, model)
+        .background(WindowCloseGuard(isDirty: { model.hasUnsavedChanges }, onEdited: model.hasUnsavedChanges))
         .onChange(of: model.directory?.path) { _, new in if let new { pathText = new } }
+        .alert("The file changed on the server", isPresented: Binding(get: { model.active?.conflict != nil }, set: { _ in }), presenting: model.active) { doc in
+            Button("Overwrite Theirs", role: .destructive) { Task { await model.save(doc, overwrite: true) } }
+            Button("Load Theirs") { Task { await model.revert(doc) } }
+            Button("Cancel", role: .cancel) { doc.conflict = nil }
+        } message: { _ in Text("Someone (or something) changed or removed this file after you opened it. Saving now would replace their version with yours.") }
+        .alert("Save changes to “\(closing?.name ?? "")”?", isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }), presenting: closing) { doc in
+            Button("Save") { Task { await model.save(doc); if !doc.isDirty { await model.close(doc) } } }
+            Button("Discard", role: .destructive) { Task { await model.close(doc) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Your changes will be lost if you don't save them.") }
     }
 
     private var title: String {
-        if let f = model.selectedFile { return "\((f as NSString).lastPathComponent) — \(model.host)" }
+        if let f = model.active { return "\(f.name)\(f.isDirty ? " — Edited" : "") — \(model.host)" }
         return "\(model.directory?.path ?? "Files") — \(model.host)"
     }
 
@@ -65,38 +110,208 @@ public struct RemoteFileView: View {
     }
 
     private func isSelected(_ entry: RemoteEntry) -> Bool {
-        guard let dir = model.directory?.path, let file = model.selectedFile else { return false }
+        guard let dir = model.directory?.path, let file = model.activePath else { return false }
         return file == (dir == "/" ? "" : dir) + "/" + entry.name
     }
 
-    // MARK: Content
+    // MARK: Detail: one view (an HSplitView turns every top-level child into its own pane)
 
-    @ViewBuilder private var detail: some View {
-        switch model.content {
-        case .none:
-            Placeholder(symbol: "doc.text.magnifyingglass", title: "Choose a file", detail: "Markdown is rendered; code is highlighted.")
-        case .loading(let path):
-            VStack { ProgressView(); Text((path as NSString).lastPathComponent).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failure(let message):
-            Placeholder(symbol: "exclamationmark.triangle", title: "Could not open the file", detail: message)
-        case .binary(let path, let size):
-            Placeholder(symbol: "doc.zipper", title: (path as NSString).lastPathComponent, detail: "Binary file, \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)). Not shown.")
-        case .image(_, let image):
-            ScrollView([.horizontal, .vertical]) { Image(nsImage: image).padding(16) }
-        case .text(let path, let text, let language, let cut):
-            FileHeader(path: path, truncatedFrom: cut) { EmptyView() }
-            CodeTextView(text: text, language: language, reveal: model.revealLine)
-        case .markdown(let path, let source, let cut):
-            FileHeader(path: path, truncatedFrom: cut) {
-                Picker("", selection: $model.markdownMode) { ForEach(RemoteViewerModel.MarkdownMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).frame(width: 150).labelsHidden()
-            }
-            if model.markdownMode == .preview {
-                MarkdownWebView(markdown: source, images: model.inlineImages, theme: Preferences.shared.theme) { link in Task { await model.follow(link: link) } }
+    private var detail: some View {
+        VStack(spacing: 0) {
+            if !model.tabs.isEmpty { TabStrip(model: model, requestClose: { doc in if doc.isDirty { closing = doc } else { Task { await model.close(doc) } } }) }
+            if let doc = model.active {
+                DocumentHeader(model: model, doc: doc)
+                Banners(model: model, doc: doc)
+                content(doc).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                CodeTextView(text: source, language: "markdown", reveal: model.revealLine)
+                Placeholder(symbol: "doc.text.magnifyingglass", title: "Choose a file", detail: "Markdown is rendered; code is highlighted. Use Edit to change a file and save it back.")
             }
         }
+    }
+
+    @ViewBuilder private func content(_ doc: OpenDocument) -> some View {
+        switch doc.kind {
+        case .unloaded, .loading:
+            VStack { ProgressView(); Text(doc.name).foregroundStyle(.secondary) }
+        case .failure(let message):
+            Placeholder(symbol: "exclamationmark.triangle", title: "Could not open the file", detail: message)
+        case .binary(let size):
+            Placeholder(symbol: "doc.zipper", title: doc.name, detail: "Binary file, \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)). Not shown.")
+        case .image(let image):
+            ScrollView([.horizontal, .vertical]) { Image(nsImage: image).padding(16) }
+        case .text:
+            CodeEditorView(document: doc, editable: doc.isEditing)
+        case .markdown:
+            if doc.isEditing {
+                HSplitView {
+                    CodeEditorView(document: doc, editable: true).frame(minWidth: 240)
+                    MarkdownWebView(markdown: doc.text, images: model.inlineImages, theme: Preferences.shared.theme) { link in Task { await model.follow(link: link) } }.frame(minWidth: 240)
+                }
+            } else if model.markdownMode == .preview {
+                MarkdownWebView(markdown: doc.text, images: model.inlineImages, theme: Preferences.shared.theme) { link in Task { await model.follow(link: link) } }
+            } else {
+                CodeEditorView(document: doc, editable: false)
+            }
+        }
+    }
+}
+
+private struct TabStrip: View {
+    let model: RemoteViewerModel
+    let requestClose: (OpenDocument) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 2) {
+                ForEach(model.tabs) { doc in
+                    TabLabel(doc: doc, isActive: doc.id == model.activeID, close: { requestClose(doc) })
+                        .onTapGesture(count: 2) { model.keepOpen(doc) }
+                        .onTapGesture { Task { await model.activate(doc) } }
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+        }
+        .background(.bar)
+        Divider()
+    }
+}
+
+private struct TabLabel: View {
+    let doc: OpenDocument
+    let isActive: Bool
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(doc.name).font(.system(size: 12, weight: isActive ? .semibold : .regular)).italic(doc.isPreview).lineLimit(1)
+            ZStack {
+                if doc.isDirty && !hovering { Circle().fill(Color.accentColor).frame(width: 8, height: 8) }
+                else {
+                    Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                        .buttonStyle(.plain).opacity(hovering || isActive ? 1 : 0)
+                }
+            }
+            .frame(width: 14, height: 14)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(isActive ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.07) : .clear)))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(doc.path)
+    }
+}
+
+private struct DocumentHeader: View {
+    let model: RemoteViewerModel
+    let doc: OpenDocument
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(doc.path).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.head).textSelection(.enabled)
+            Spacer()
+            if let total = doc.truncatedFrom {
+                Label("First \(ByteCountFormatter.string(fromByteCount: Int64(RemoteViewerModel.textLimit), countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))", systemImage: "scissors")
+                    .font(.caption).foregroundStyle(.orange)
+                if total <= Int64(RemoteViewerModel.fullLimit) {
+                    Button("Load All") { Task { await model.loadAll(doc) } }.controlSize(.small)
+                }
+            }
+            if doc.isTextual {
+                Text(doc.encoding.label).font(.caption).foregroundStyle(.secondary)
+                if case .markdown = doc.kind, !doc.isEditing {
+                    Picker("", selection: Bindable(model).markdownMode) { ForEach(RemoteViewerModel.MarkdownMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+                        .pickerStyle(.segmented).frame(width: 150).labelsHidden()
+                }
+                if doc.isEditing {
+                    Button("Save") { Task { await model.save(doc) } }
+                        .controlSize(.small).keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!doc.isDirty || doc.isSaving)
+                    Button("Done") { model.endEditing(doc) }.controlSize(.small).help("Stop editing (unsaved changes are kept)")
+                } else {
+                    Button("Edit") { model.beginEditing(doc) }.controlSize(.small)
+                        .disabled(!doc.canEdit || (doc.version?.size ?? 0) > Int64(RemoteViewerModel.editLimit))
+                        .help(doc.canEdit ? "Edit this file on the server" : "Load the whole file to edit it")
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        Divider()
+    }
+}
+
+private struct Banners: View {
+    let model: RemoteViewerModel
+    let doc: OpenDocument
+
+    var body: some View {
+        if let notice = doc.notice {
+            banner(notice, symbol: "info.circle", tint: .secondary) { Button("Dismiss") { doc.notice = nil } }
+        }
+        if let error = doc.saveError {
+            banner(error, symbol: "xmark.octagon.fill", tint: .red) { Button("Dismiss") { doc.saveError = nil } }
+        }
+        if doc.changedOnServer != nil {
+            banner("This file changed on the server while you have unsaved edits.", symbol: "exclamationmark.triangle.fill", tint: .orange) {
+                Button("Load Theirs") { Task { await model.revert(doc) } }
+                Button("Keep Mine") { model.keepMine(doc) }
+            }
+        }
+    }
+
+    private func banner<Actions: View>(_ text: String, symbol: String, tint: Color, @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text).font(.callout).lineLimit(2)
+            Spacer()
+            actions().controlSize(.small)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(tint.opacity(0.10))
+    }
+}
+
+/// Stops the window from closing (and marks it edited) while there are unsaved changes.
+private struct WindowCloseGuard: NSViewRepresentable {
+    let isDirty: () -> Bool
+    let onEdited: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.isDirty = isDirty
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            window.isDocumentEdited = onEdited
+            if !(window.delegate is CloseGuardProxy) {
+                let proxy = CloseGuardProxy(original: window.delegate, coordinator: context.coordinator)
+                context.coordinator.proxy = proxy
+                window.delegate = proxy
+            }
+        }
+    }
+
+    final class Coordinator { var isDirty: () -> Bool = { false }; var proxy: CloseGuardProxy? }
+
+    /// Forwards everything to SwiftUI's own window delegate except the close question.
+    final class CloseGuardProxy: NSObject, NSWindowDelegate {
+        weak var original: NSWindowDelegate?
+        let coordinator: Coordinator
+        init(original: NSWindowDelegate?, coordinator: Coordinator) { self.original = original; self.coordinator = coordinator }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if coordinator.isDirty() {
+                let alert = NSAlert()
+                alert.messageText = "Close with unsaved changes?"
+                alert.informativeText = "Some open files have changes that have not been saved to the server."
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Close and Discard")
+                if alert.runModal() == .alertFirstButtonReturn { return false }
+            }
+            return original?.windowShouldClose?(sender) ?? true
+        }
+        override func responds(to aSelector: Selector!) -> Bool { super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false) }
+        override func forwardingTarget(for aSelector: Selector!) -> Any? { original?.responds(to: aSelector) == true ? original : super.forwardingTarget(for: aSelector) }
     }
 }
 
@@ -114,25 +329,6 @@ private struct EntryRow: View {
         .padding(.vertical, 2).padding(.horizontal, 4)
         .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Color.accentColor.opacity(0.22) : .clear))
         .contentShape(Rectangle())
-    }
-}
-
-private struct FileHeader<Trailing: View>: View {
-    let path: String
-    let truncatedFrom: Int64?
-    @ViewBuilder var trailing: () -> Trailing
-    var body: some View {
-        HStack {
-            Text(path).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.head).textSelection(.enabled)
-            Spacer()
-            if let total = truncatedFrom {
-                Label("First \(ByteCountFormatter.string(fromByteCount: Int64(RemoteViewerModel.textLimit), countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))", systemImage: "scissors")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            trailing()
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        Divider()
     }
 }
 
@@ -184,11 +380,19 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.onLink = onLink
-        let html = MarkdownImages.inline(MarkdownRenderer.page(from: markdown, theme: theme), images: images)
-        guard html != context.coordinator.lastHTML else { return }
-        context.coordinator.lastHTML = html
-        view.loadHTMLString(html, baseURL: Self.baseURL)
+        let c = context.coordinator
+        c.onLink = onLink
+        let body = MarkdownImages.inline(MarkdownRenderer.html(from: markdown), images: images)
+        c.wanted = body
+        if c.style != theme.id {
+            // First load, or the theme changed: a whole new page (colours live in its CSS).
+            c.style = theme.id
+            c.shown = nil
+            view.loadHTMLString(MarkdownRenderer.page(body: body, theme: theme), baseURL: Self.baseURL)
+            c.shown = body
+        } else if c.shown != body, c.loaded {
+            c.apply(body, in: view)    // edits update the page in place, so the scroll position survives
+        }
     }
 
     /// Turns the resolved URL of a clicked relative link back into the path the author wrote.
@@ -206,8 +410,26 @@ struct MarkdownWebView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         var onLink: (String) -> Void
-        var lastHTML = ""
+        var style = ""
+        /// The body the page currently shows / the body we want it to show.
+        var shown: String?
+        var wanted = ""
+        var loaded = false
         init(onLink: @escaping (String) -> Void) { self.onLink = onLink }
+
+        /// Swaps the page body through the app's own script call (page JavaScript stays disabled). The body is
+        /// cmark's safe HTML, passed as a JSON string.
+        func apply(_ body: String, in view: WKWebView) {
+            shown = body
+            guard let data = try? JSONSerialization.data(withJSONObject: [body]), var json = String(data: data, encoding: .utf8) else { return }
+            json = String(json.dropFirst().dropLast())   // strip the [ ] of the one-element array
+            view.evaluateJavaScript("document.querySelector('.page').innerHTML = \(json);", completionHandler: nil)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            loaded = true
+            if shown != wanted { apply(wanted, in: webView) }
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
@@ -220,77 +442,3 @@ struct MarkdownWebView: NSViewRepresentable {
     }
 }
 
-// MARK: Code
-
-/// Read-only, selectable, syntax-highlighted text.
-struct CodeTextView: NSViewRepresentable {
-    let text: String
-    let language: String?
-    let reveal: Int?
-
-    static let highlightLimit = 250_000
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        scroll.hasHorizontalScroller = true
-        if let tv = scroll.documentView as? NSTextView {
-            tv.isEditable = false
-            tv.isSelectable = true
-            tv.isRichText = true
-            tv.usesFindBar = true
-            tv.isIncrementalSearchingEnabled = true
-            tv.textContainerInset = NSSize(width: 12, height: 10)
-            tv.isHorizontallyResizable = true
-            tv.textContainer?.widthTracksTextView = false
-            tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let tv = scroll.documentView as? NSTextView else { return }
-        let key = "\(text.hashValue)|\(language ?? "")|\(Preferences.shared.themeName)|\(Preferences.shared.fontName)|\(Preferences.shared.fontSize)"
-        if context.coordinator.key != key {
-            context.coordinator.key = key
-            let theme = Preferences.shared.theme
-            let font = Theme.font
-            let attributed = Self.highlighted(text, language: language, dark: theme.isDark, font: font)
-            tv.textStorage?.setAttributedString(attributed.string)
-            tv.backgroundColor = attributed.background ?? theme.backgroundColor
-            scroll.backgroundColor = tv.backgroundColor
-            tv.insertionPointColor = theme.foregroundColor
-            context.coordinator.revealed = false
-        }
-        if let line = reveal, !context.coordinator.revealed {
-            context.coordinator.revealed = true
-            Self.scroll(tv, toLine: line)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var key = ""; var revealed = false }
-
-    static func highlighted(_ text: String, language: String?, dark: Bool, font: NSFont) -> (string: NSAttributedString, background: NSColor?) {
-        let plain = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: Preferences.shared.theme.foregroundColor])
-        guard let language, text.utf8.count <= highlightLimit, let h = Highlightr() else { return (plain, nil) }
-        h.setTheme(to: dark ? "atom-one-dark" : "atom-one-light")
-        h.theme.setCodeFont(font)
-        guard let result = h.highlight(text, as: language, fastRender: true) else { return (plain, nil) }
-        return (result, h.theme.themeBackgroundColor)
-    }
-
-    /// Selects and shows a 1-based line.
-    static func scroll(_ tv: NSTextView, toLine line: Int) {
-        let ns = tv.string as NSString
-        var index = 0, current = 1
-        while current < line, index < ns.length {
-            let r = ns.lineRange(for: NSRange(location: index, length: 0))
-            index = NSMaxRange(r); current += 1
-        }
-        guard index <= ns.length else { return }
-        let range = ns.lineRange(for: NSRange(location: min(index, max(ns.length - 1, 0)), length: 0))
-        tv.setSelectedRange(range)
-        tv.scrollRangeToVisible(range)
-        tv.showFindIndicator(for: range)
-    }
-}

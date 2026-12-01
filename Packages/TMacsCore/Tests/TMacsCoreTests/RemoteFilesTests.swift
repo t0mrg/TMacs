@@ -106,4 +106,108 @@ struct RemoteFilesIntegrationTests {
         let invalid = RemoteFiles(host: "-oProxyCommand=x", probe: bad.probe)
         await #expect(throws: RemoteFileError.self) { try await invalid.list("/") }
     }
+
+    // MARK: Saving
+
+    private func text(_ path: String) -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
+    private func names(_ dir: String) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] }
+    private func mode(_ path: String) -> Int { ((try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? NSNumber)?.intValue ?? -1 }
+    private func destination(_ path: String) -> String? { try? FileManager.default.destinationOfSymbolicLink(atPath: path) }
+
+    private func dir() throws -> String {
+        let d = NSTemporaryDirectory() + "tmacs-save-" + UUID().uuidString.prefix(8)
+        try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    @Test func savesNewAndExistingFilesAtomically() async throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let s = service()
+        let path = d + "/new file.txt"
+        let created = try await s.write(path, data: Data("first\n".utf8), expecting: nil, mustNotExist: true)
+        #expect(created.size == 6 && text(path) == "first\n")
+        // Creating again is refused.
+        await #expect(throws: RemoteFileError.self) { try await s.write(path, data: Data("x".utf8), expecting: nil, mustNotExist: true) }
+
+        // Saving with the version we know replaces the content and returns the new version.
+        let v2 = try await s.write(path, data: Data("second version\n".utf8), expecting: created)
+        #expect(v2.size == 15)
+        let statted = try await s.stat(path)
+        #expect(statted == v2)
+        #expect(text(path) == "second version\n")
+        // No temporary files are left behind.
+        #expect(names(d) == ["new file.txt"])
+    }
+
+    @Test func refusesToOverwriteChangesMadeElsewhere() async throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let s = service()
+        let path = d + "/f.txt"
+        try "original".write(toFile: path, atomically: true, encoding: .utf8)
+        let known = try #require(try await s.stat(path))
+        // Someone else edits it (different size).
+        try "changed elsewhere".write(toFile: path, atomically: true, encoding: .utf8)
+        do {
+            try await s.write(path, data: Data("mine".utf8), expecting: known)
+            Issue.record("expected a conflict")
+        } catch RemoteFileError.conflict(let current) {
+            #expect(current?.size == 17)
+        }
+        #expect(text(path) == "changed elsewhere")
+        // Same size, newer time: also a conflict.
+        try "12345678".write(toFile: path, atomically: true, encoding: .utf8)
+        let known2 = try #require(try await s.stat(path))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: path)
+        await #expect(throws: RemoteFileError.self) { try await s.write(path, data: Data("abcdefgh".utf8), expecting: known2) }
+        // A deleted file is a conflict too; overwriting deliberately works (expecting: nil).
+        try FileManager.default.removeItem(atPath: path)
+        await #expect(throws: RemoteFileError.self) { try await s.write(path, data: Data("x".utf8), expecting: known2) }
+        _ = try await s.write(path, data: Data("forced".utf8), expecting: nil)
+        #expect(text(path) == "forced")
+    }
+
+    @Test func keepsPermissionsFollowsSymlinksAndHandlesBinaryAndBigData() async throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let s = service()
+        let script = d + "/run.sh"
+        try "#!/bin/sh\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: script)
+        let v = try #require(try await s.stat(script))
+        try await s.write(script, data: Data("#!/bin/sh\necho hi\n".utf8), expecting: v)
+        #expect(mode(script) == 0o750)
+
+        // A symlink stays a symlink; the target gets the new content.
+        let target = d + "/target.txt", link = d + "/link.txt"
+        try "t".write(toFile: target, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+        let lv = try #require(try await s.stat(link))
+        try await s.write(link, data: Data("via link".utf8), expecting: lv)
+        #expect(destination(link) == target)
+        #expect(text(target) == "via link")
+
+        // Bytes survive exactly (NUL, high bytes, no trailing newline), also when large.
+        var bytes = Data((0..<256).map { UInt8($0) })
+        bytes.append(Data(repeating: 0x5A, count: 3 * 1024 * 1024))
+        let bin = d + "/blob.bin"
+        try await s.write(bin, data: bytes, expecting: nil)
+        let back = try await s.read(bin, limit: 8 * 1024 * 1024)
+        #expect(back.data == bytes)
+    }
+
+    @Test func reportsPermissionAndDirectoryProblems() async throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let s = service()
+        let ro = d + "/ro.txt"
+        try "x".write(toFile: ro, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: ro)
+        await #expect(throws: RemoteFileError.permissionDenied(ro)) { try await s.write(ro, data: Data("y".utf8), expecting: nil) }
+        await #expect(throws: RemoteFileError.isADirectory(d)) { try await s.write(d, data: Data("y".utf8), expecting: nil) }
+        await #expect(throws: RemoteFileError.permissionDenied(d + "/missing-dir/x.txt")) { try await s.write(d + "/missing-dir/x.txt", data: Data("y".utf8), expecting: nil) }
+        let none = try await s.stat(d + "/nothing")
+        #expect(none == nil)
+    }
 }

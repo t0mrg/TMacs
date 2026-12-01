@@ -19,6 +19,13 @@ public struct RemoteDirectory: Equatable, Sendable {
     public var entries: [RemoteEntry]
 }
 
+/// Size and modification time of a remote file: what is compared to notice that someone else changed it.
+public struct RemoteFileVersion: Equatable, Sendable {
+    public var size: Int64
+    public var modified: Int64
+    public init(size: Int64, modified: Int64) { self.size = size; self.modified = modified }
+}
+
 public struct RemoteFileContent: Equatable, Sendable {
     public var path: String
     public var size: Int64
@@ -27,6 +34,7 @@ public struct RemoteFileContent: Equatable, Sendable {
     public var isTruncated: Bool { Int64(data.count) < size }
     /// Modification time in seconds since 1970, used to notice changes before saving.
     public var modified: Int64
+    public var version: RemoteFileVersion { RemoteFileVersion(size: size, modified: modified) }
 }
 
 public enum RemoteFileError: Error, Equatable, LocalizedError {
@@ -36,6 +44,8 @@ public enum RemoteFileError: Error, Equatable, LocalizedError {
     case isADirectory(String)
     case connection(String)
     case failed(String)
+    /// The file on the server is no longer the one that was opened (someone else changed or removed it).
+    case conflict(current: RemoteFileVersion?)
 
     public var errorDescription: String? {
         switch self {
@@ -45,6 +55,7 @@ public enum RemoteFileError: Error, Equatable, LocalizedError {
         case .isADirectory(let p): "“\(p)” is a directory."
         case .connection(let m): "Could not reach the server: \(m)"
         case .failed(let m): m
+        case .conflict: "The file was changed on the server since it was opened."
         }
     }
 }
@@ -106,6 +117,58 @@ public struct RemoteFiles: Sendable {
         return RemoteFileContent(path: path, size: size, data: Data(r.out[marker.upperBound...]), modified: modified)
     }
 
+    /// Current size and modification time, or nil if the path does not exist.
+    public func stat(_ path: String) async throws -> RemoteFileVersion? {
+        let file = Self.shellPath(path)
+        let r = try await run("[ -e \(file) ] || { echo NOENT; exit 0; }; wc -c < \(file); (stat -c %Y \(file) 2>/dev/null || stat -f %m \(file) 2>/dev/null || echo 0)")
+        let lines = String(decoding: r.out, as: UTF8.self).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.first == "NOENT" { return nil }
+        guard lines.count >= 2, let size = Int64(lines[0]), let mtime = Int64(lines[1]) else { throw RemoteFileError.failed("Unexpected reply from the server") }
+        return RemoteFileVersion(size: size, modified: mtime)
+    }
+
+    /// Saves `data` to `path`. With `expecting` set, nothing is written if the file on the server no longer has that
+    /// size and modification time (throws `.conflict`); pass `nil` to overwrite regardless (or to create a new file,
+    /// where `expecting: nil` with `mustNotExist` guards against clobbering).
+    ///
+    /// The write goes to a temporary file in the same directory which is then renamed over the target (so readers
+    /// never see a half-written file), keeping the permissions. When that is not possible (the file is a symlink, is
+    /// owned by someone else, or the directory is not writable) it is written in place instead.
+    @discardableResult
+    public func write(_ path: String, data: Data, expecting: RemoteFileVersion?, mustNotExist: Bool = false) async throws -> RemoteFileVersion {
+        let f = Self.shellPath(path)
+        let check: String
+        if mustNotExist { check = "[ -e \(f) ] && { echo CONFLICT; exit 4; };" }
+        else if let e = expecting { check = "cur=$(wc -c < \(f) 2>/dev/null | tr -d ' ' || echo -1); mt=$(stat -c %Y \(f) 2>/dev/null || stat -f %m \(f) 2>/dev/null || echo 0); if [ ! -e \(f) ] || [ \"$cur\" != \"\(e.size)\" ] || [ \"$mt\" != \"\(e.modified)\" ]; then echo CONFLICT; exit 4; fi;" }
+        else { check = "" }
+        let script = """
+        [ -d \(f) ] && { echo ISDIR; exit 3; }
+        \(check)
+        dir=$(dirname \(f))
+        if [ -e \(f) ]; then [ -w \(f) ] || { echo DENIED; exit 3; }; else [ -w "$dir" ] || { echo DENIED; exit 3; }; fi
+        if [ -w "$dir" ] && [ ! -L \(f) ] && { [ ! -e \(f) ] || [ -O \(f) ]; }; then
+          tmp="$dir/.tmacs-save.$$"
+          cat > "$tmp" || { rm -f "$tmp"; echo FAILED; exit 5; }
+          if [ -e \(f) ]; then chmod "$(stat -c %a \(f) 2>/dev/null || stat -f %Lp \(f))" "$tmp" 2>/dev/null; fi
+          mv -f "$tmp" \(f) || { rm -f "$tmp"; echo FAILED; exit 5; }
+        else
+          cat > \(f) || { echo FAILED; exit 5; }
+        fi
+        echo OK; wc -c < \(f); (stat -c %Y \(f) 2>/dev/null || stat -f %m \(f) 2>/dev/null || echo 0)
+        """
+        let r = try await run(script, input: data)
+        let lines = String(decoding: r.out, as: UTF8.self).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        switch lines.first {
+        case "OK":
+            guard lines.count >= 3, let size = Int64(lines[1]), let mtime = Int64(lines[2]) else { throw RemoteFileError.failed("Saved, but the server's reply was unexpected") }
+            return RemoteFileVersion(size: size, modified: mtime)
+        case "CONFLICT": throw RemoteFileError.conflict(current: try? await stat(path))
+        case "ISDIR": throw RemoteFileError.isADirectory(path)
+        case "DENIED": throw RemoteFileError.permissionDenied(path)
+        default: throw RemoteFileError.failed(r.err.isEmpty ? "Could not save \(path)" : r.err.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
     // MARK: Parsing
 
     /// Parses the output of the listing script (`PWD`, canonical path, `LIST`, then `ls -lAnL` lines).
@@ -136,12 +199,12 @@ public struct RemoteFiles: Sendable {
 
     // MARK: Transport
 
-    private func run(_ script: String) async throws -> (status: Int32, out: Data, err: String) {
+    private func run(_ script: String, input: Data? = nil) async throws -> (status: Int32, out: Data, err: String) {
         guard !host.isEmpty, !host.hasPrefix("-"), !host.contains(where: \.isWhitespace) else { throw RemoteFileError.connection("Invalid host name") }
         try? FileManager.default.createDirectory(atPath: probe.controlDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let args = probe.arguments(host: host, overrides: [], remote: "sh -c \(SSHCommand.shellQuote(script))")
         let env = probe.environment.merging(probe.environment.isEmpty ? [:] : ["TMACS_ASKPASS_CONTEXT": host]) { _, new in new }
-        let result = await SSHKeys.runDataAsync(SSHCommand.executable, args, environment: env)
+        let result = await SSHKeys.runDataAsync(SSHCommand.executable, args, environment: env, input: input)
         if result.status == 255 { throw RemoteFileError.connection(result.err.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return result
     }

@@ -33,6 +33,7 @@ struct TMacsApp: App {
             }
         }
         .defaultSize(width: 1000, height: 680)
+        .commands { RemoteFileCommands() }
 
         Settings { PreferencesView() }
     }

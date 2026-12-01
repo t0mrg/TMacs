@@ -49,14 +49,22 @@ public struct SSHKeys: Sendable {
     }
 
     /// Like `run`, but stdout is returned as raw bytes (file contents).
-    static func runData(_ exe: String, _ args: [String], environment: [String: String] = [:]) -> (status: Int32, out: Data, err: String) {
+    static func runData(_ exe: String, _ args: [String], environment: [String: String] = [:], input: Data? = nil) -> (status: Int32, out: Data, err: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
         p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-        let o = Pipe(), e = Pipe()
-        p.standardOutput = o; p.standardError = e; p.standardInput = FileHandle.nullDevice
+        let o = Pipe(), e = Pipe(), i = Pipe()
+        p.standardOutput = o; p.standardError = e
+        p.standardInput = input == nil ? FileHandle.nullDevice : i
         do { try p.run() } catch { return (-1, Data(), "\(error)") }
+        if let input {
+            // Written on its own thread: a big payload must not block while the child fills its output pipe.
+            Thread.detachNewThread {
+                try? i.fileHandleForWriting.write(contentsOf: input)
+                try? i.fileHandleForWriting.close()
+            }
+        }
         // stderr is drained on its own thread so neither pipe can fill up and stall the child.
         nonisolated(unsafe) var errData = Data()
         let errDone = DispatchSemaphore(value: 0)
@@ -67,9 +75,9 @@ public struct SSHKeys: Sendable {
         return (p.terminationStatus, outData, String(decoding: errData, as: UTF8.self))
     }
 
-    static func runDataAsync(_ exe: String, _ args: [String], environment: [String: String] = [:]) async -> (status: Int32, out: Data, err: String) {
+    static func runDataAsync(_ exe: String, _ args: [String], environment: [String: String] = [:], input: Data? = nil) async -> (status: Int32, out: Data, err: String) {
         await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: runData(exe, args, environment: environment)) }
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: runData(exe, args, environment: environment, input: input)) }
         }
     }
 
