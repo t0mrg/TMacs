@@ -28,6 +28,9 @@ struct LifecycleTests {
         #expect(await h.until("connected") { h.controller.connection == .connected })
         #expect(await h.until("pane") { h.visiblePanes().count == 1 })
         let pane = try #require(h.visiblePanes().first?.terminal.id)
+        // Wait for the shell's prompt: input typed before the shell starts can be lost on a slow machine.
+        for _ in 0..<100 { if await !capture(h).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { break }; await h.pump(0.1) }
+        await h.pump(0.5)
         await h.controller.client.sendInput(Array("echo before-$((20+22))\r".utf8), to: pane)
         for _ in 0..<50 { if await capture(h).contains("before-42") { break }; await h.pump(0.1) }
         #expect(await capture(h).contains("before-42"))

@@ -23,6 +23,11 @@ enum MarkdownRenderer {
 
     /// A complete page for a WKWebView: the fragment plus theme-aware CSS. No JavaScript is needed (or allowed).
     static func page(from markdown: String, theme: TerminalTheme, fontSize: CGFloat = 15) -> String {
+        page(body: html(from: markdown), theme: theme, fontSize: fontSize)
+    }
+
+    /// The same page around an already rendered body.
+    static func page(body: String, theme: TerminalTheme, fontSize: CGFloat = 15) -> String {
         func hex(_ c: UInt32) -> String { String(format: "#%06X", c) }
         let bg = hex(theme.bg), fg = hex(theme.fg)
         let dim = hex(ColorMix.mix(theme.bg, theme.fg, 0.55))
@@ -47,7 +52,7 @@ enum MarkdownRenderer {
         table { border-collapse: collapse; display: block; overflow-x: auto; } th, td { border: 1px solid \(rule); padding: 6px 13px; } th { background: \(code); }
         hr { border: 0; border-top: 1px solid \(rule); margin: 1.5em 0; }
         img { max-width: 100%; } ul.contains-task-list, li.task-list-item { list-style: none; } input[type=checkbox] { margin-right: .5em; }
-        </style></head><body><div class="page">\(html(from: markdown))</div></body></html>
+        </style></head><body><div class="page">\(body)</div></body></html>
         """
     }
 }
