@@ -48,6 +48,31 @@ public struct SSHKeys: Sendable {
         return (p.terminationStatus, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
     }
 
+    /// Like `run`, but stdout is returned as raw bytes (file contents).
+    static func runData(_ exe: String, _ args: [String], environment: [String: String] = [:]) -> (status: Int32, out: Data, err: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+        let o = Pipe(), e = Pipe()
+        p.standardOutput = o; p.standardError = e; p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return (-1, Data(), "\(error)") }
+        // stderr is drained on its own thread so neither pipe can fill up and stall the child.
+        nonisolated(unsafe) var errData = Data()
+        let errDone = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { errData = e.fileHandleForReading.readDataToEndOfFile(); errDone.signal() }
+        let outData = o.fileHandleForReading.readDataToEndOfFile()
+        errDone.wait()
+        p.waitUntilExit()
+        return (p.terminationStatus, outData, String(decoding: errData, as: UTF8.self))
+    }
+
+    static func runDataAsync(_ exe: String, _ args: [String], environment: [String: String] = [:]) async -> (status: Int32, out: Data, err: String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: runData(exe, args, environment: environment)) }
+        }
+    }
+
     /// `run` for async code: the blocking wait happens on a dispatch thread, never on a Swift-concurrency pool thread
     /// (blocked pool threads can starve work the child process itself depends on, e.g. the askpass server).
     public static func runAsync(_ exe: String, _ args: [String], environment: [String: String] = [:]) async -> (status: Int32, out: String, err: String) {

@@ -6,6 +6,7 @@ import TMacsCore
 public struct HomeView: View {
     let model: AppModel
     let openWorkspace: (WorkspaceRequest) -> Void
+    let openFiles: (RemoteFileRequest) -> Void
 
     @State private var query = ""
     @State private var picking: SSHHostEntry?
@@ -13,8 +14,8 @@ public struct HomeView: View {
     @State private var deleting: SSHHostEntry?
     @State private var errorText: String?
 
-    public init(model: AppModel, openWorkspace: @escaping (WorkspaceRequest) -> Void) {
-        self.model = model; self.openWorkspace = openWorkspace
+    public init(model: AppModel, openWorkspace: @escaping (WorkspaceRequest) -> Void, openFiles: @escaping (RemoteFileRequest) -> Void = { _ in }) {
+        self.model = model; self.openWorkspace = openWorkspace; self.openFiles = openFiles
     }
 
     private var hosts: [SSHHostEntry] { model.filteredHosts(query) }
@@ -68,6 +69,7 @@ public struct HomeView: View {
                              onFavorite: { model.toggleFavorite(host.alias) })
                         .contextMenu {
                             Button("Connect…") { picking = host }
+                            Button("Browse Files…") { model.markConnected(host.alias); openFiles(RemoteFileRequest(host: host.alias, path: "~")) }
                             Button(model.meta(host.alias).isFavorite ? "Remove from Favorites" : "Add to Favorites") { model.toggleFavorite(host.alias) }
                             Divider()
                             Button(host.isManaged ? "Edit…" : "View Details…") { editing = HostSheetRequest(host: host) }

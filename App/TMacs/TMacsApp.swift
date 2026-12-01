@@ -11,7 +11,7 @@ struct TMacsApp: App {
     var body: some Scene {
         // The home screen: saved connections. One instance.
         Window("TMacs", id: "home") {
-            HomeView(model: model) { openWindow(value: $0) }
+            HomeView(model: model, openWorkspace: { openWindow(value: $0) }, openFiles: { openWindow(value: $0) })
                 .task { await autoConnectForDevelopment() }
         }
         .defaultSize(width: 760, height: 520)
@@ -26,12 +26,31 @@ struct TMacsApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands { WorkspaceCommands() }
 
+        // Remote file browser/viewer: one window per host+path request.
+        WindowGroup("Remote Files", for: RemoteFileRequest.self) { $request in
+            if let request {
+                RemoteFileView(request: request, probe: model.probe)
+            }
+        }
+        .defaultSize(width: 1000, height: 680)
+
         Settings { PreferencesView() }
     }
 
     /// Developer hook: TMACS_AUTOCONNECT=1 with TMACS_HOST / TMACS_SESSION opens a workspace straight away.
     private func autoConnectForDevelopment() async {
         let env = ProcessInfo.processInfo.environment
+        // TMACS_AUTOFILES=<host>|<path> opens a remote file window and logs the window titles (diagnostics).
+        if let spec = env["TMACS_AUTOFILES"], let dump = env["TMACS_DEBUG_DUMP"] {
+            let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                openWindow(value: RemoteFileRequest(host: parts[0], path: parts[1]))
+                try? await Task.sleep(for: .seconds(8))
+                let titles = NSApp.windows.map { "\($0.title) | \(type(of: $0.contentView as Any))" }.joined(separator: "\n")
+                try? titles.write(toFile: dump + ".files", atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+            }
+        }
         guard env["TMACS_AUTOCONNECT"] != nil, let host = env["TMACS_HOST"], !host.isEmpty else { return }
         openWindow(value: WorkspaceRequest(host: host, session: env["TMACS_SESSION"] ?? "main"))
         if DebugProbe.path != nil {
@@ -43,6 +62,7 @@ struct TMacsApp: App {
 
 /// Hosts one tmux session: connects over ssh when the window appears and disconnects when it goes away.
 struct WorkspaceWindow: View {
+    @Environment(\.openWindow) private var openWindow
     let model: AppModel
     let request: WorkspaceRequest
     @State private var workspace: WorkspaceController?
@@ -55,6 +75,7 @@ struct WorkspaceWindow: View {
                     .ignoresSafeArea()      // tab bar sits in the (hidden) title bar area, beside the traffic lights
                     .navigationTitle("\(request.session) — \(request.host)")
                     .focusedSceneValue(\.workspace, workspace)
+                    .onAppear { workspace.openRemoteFile = { openWindow(value: $0) } }
             } else if let error {
                 VStack(spacing: 10) {
                     Text("Could not connect").font(.headline)

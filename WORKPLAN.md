@@ -1,6 +1,6 @@
 # TMacs Workplan
 
-All planned work is tracked as GitHub issues at https://github.com/t0mrg/TMacs/issues. Epics carry the `epic` label and a task checklist. Tasks carry `task`, the epic label (`E1`…`E8`) and say which epic they belong to. This file is a snapshot index; GitHub is authoritative for status.
+All planned work is tracked as GitHub issues at https://github.com/t0mrg/TMacs/issues. Epics carry the `epic` label and a task checklist. Tasks carry `task`, the epic label (`E1`…`E9`) and say which epic they belong to. This file is a snapshot index; GitHub is authoritative for status.
 
 ## Working agreements
 - Work on a branch per ticket or small group of tickets (`feat/<n>-short-name`, `docs/...`), never directly on `main`.
@@ -76,3 +76,11 @@ E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8. E2 and E4 are independent a
 - Bundle identifier (#2).
 - Signing certificates and notarization credentials (#50).
 - Any visual design sign-off beyond the spec.
+
+### E9 Remote files: browse, preview, edit (#79)
+- #80 Remote file access layer
+- #81 Remote file window: browser and viewer
+- #82 Markdown preview and code view
+- #83 Open files from terminal panes
+- #84 Editor window (phase 2)
+- #85 Polish (phase 2)
