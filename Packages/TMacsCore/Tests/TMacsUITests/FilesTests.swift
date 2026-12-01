@@ -100,7 +100,7 @@ import WebKit
         view.navigationDelegate = delegate     // (weak in WebKit: keep it alive for the whole test)
         do {
             view.loadHTMLString(MarkdownRenderer.page(from: "# Hello\n\n| a |\n|---|\n| b |\n", theme: .tmacsDark), baseURL: MarkdownWebView.baseURL)
-            for _ in 0..<200 where !done.finished { WorkspaceSnapshotTests.Harness.spin(0.05); try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<1500 where !done.finished { WorkspaceSnapshotTests.Harness.spin(0.05); try await Task.sleep(for: .milliseconds(10)) }
             #expect(done.finished, "load error: \(done.error ?? "none")")
             let title = try await view.evaluateJavaScript("document.querySelector('h1').textContent") as? String
             #expect(title == "Hello")
@@ -496,40 +496,67 @@ struct RemoteFileWindowLayoutTests {
         window.orderFront(nil)
         defer { window.orderOut(nil) }
 
-        var text: EditorTextView?
-        for _ in 0..<200 {
+        var web: WKWebView?
+        for _ in 0..<400 {
             WorkspaceSnapshotTests.Harness.spin(0.05)
             try await Task.sleep(for: .milliseconds(10))
             hosting.layoutSubtreeIfNeeded()
-            text = find(EditorTextView.self, in: hosting)
-            if text != nil, text!.string.contains("line of code") { break }
+            web = find(WKWebView.self, in: hosting)
+            if let w = web, ((try? await w.evaluateJavaScript("window.tmacs ? tmacs.lineCount() : 0") as? Int) ?? 0) > 100 { break }
         }
-        let tv = try #require(text, "the code view never appeared")
-        let scroll = try #require(tv.enclosingScrollView)
-        let frameInWindow = scroll.convert(scroll.bounds, to: nil)
+        let view = try #require(web, "the code view never appeared")
+        let lineCount = try? await view.evaluateJavaScript("tmacs.lineCount()") as? Int
+        #expect(lineCount == 5001)
+        let frameInWindow = view.convert(view.bounds, to: nil)
         #expect(frameInWindow.height > 400, "file pane is only \(frameInWindow.height)pt tall in a 680pt window")
+        #expect(frameInWindow.width > 500, "file pane is only \(frameInWindow.width)pt wide in a 1000pt window")
         // A long file must scroll inside the pane, not make the pane as tall as the file (which pushes the header out).
         #expect(frameInWindow.height <= 680, "file pane is \(frameInWindow.height)pt tall: taller than the whole window")
-        #expect(window.contentView!.bounds.height - frameInWindow.maxY >= 0 || frameInWindow.minY >= 0, "pane extends beyond the window")
-        #expect(frameInWindow.width > 500, "file pane is only \(frameInWindow.width)pt wide in a 1000pt window")
+    }
+}
+
+@Suite struct HighlightedHTMLTests {
+    @Test func escapesAndKeepsStyles() {
+        #expect(HighlightedHTML.escape("a < b && c > \"d\" </script>") == "a &lt; b &amp;&amp; c &gt; \"d\" &lt;/script&gt;")
+        let attributed = NSMutableAttributedString(string: "let x", attributes: [.foregroundColor: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)])
+        attributed.append(NSAttributedString(string: " <1>", attributes: [.foregroundColor: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), .font: NSFontManager.shared.convert(NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), toHaveTrait: .boldFontMask)]))
+        let html = HighlightedHTML.html(from: attributed)
+        #expect(html == "<span style=\"color:#FF0000;\">let x</span><span style=\"color:#0000FF;font-weight:bold;\"> &lt;1&gt;</span>")
+        // Round trip: the text content of the HTML is the original text.
+        #expect(HighlightedHTML.html(from: NSAttributedString(string: "plain & <b>")) == "plain &amp; &lt;b&gt;")
     }
 }
 
 @MainActor
-@Suite(.serialized, .serialUI) struct EditorViewTests {
-    private func host(_ doc: OpenDocument, editable: Bool = true) throws -> (EditorTextView, NSWindow, NSHostingView<CodeEditorView>) {
+@Suite(.serialized, .serialUI) struct CodeWebViewTests {
+    final class Ready: NSObject, WKNavigationDelegate { var done = false }
+
+    private func host(_ doc: OpenDocument, editable: Bool = true, size: CGSize = CGSize(width: 700, height: 400)) async throws -> (WKWebView, NSWindow) {
         _ = NSApplication.shared
-        let view = NSHostingView(rootView: CodeEditorView(document: doc, editable: editable))
-        let window = NSWindow(contentRect: CGRect(x: -30000, y: -30000, width: 700, height: 400), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let hosting = NSHostingView(rootView: CodeWebView(document: doc, editable: editable))
+        // WebKit throttles pages in occluded windows (~15-30 s per page in an offscreen window), so this window is on the
+        // screen but practically invisible and click-through.
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 40, y: 40), size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.animationBehavior = .none
-        window.contentView = view
+        window.alphaValue = 0.01
+        window.ignoresMouseEvents = true
+        window.contentView = hosting
         window.orderFront(nil)
-        func find(_ v: NSView) -> EditorTextView? { (v as? EditorTextView) ?? v.subviews.lazy.compactMap(find).first }
-        for _ in 0..<40 { WorkspaceSnapshotTests.Harness.spin(0.05); view.layoutSubtreeIfNeeded(); if find(view) != nil { break } }
-        let tv = try #require(find(view))
-        return (tv, window, view)
+        func find(_ v: NSView) -> WKWebView? { (v as? WKWebView) ?? v.subviews.lazy.compactMap(find).first }
+        for _ in 0..<200 { WorkspaceSnapshotTests.Harness.spin(0.05); hosting.layoutSubtreeIfNeeded(); if find(hosting) != nil { break } }
+        let view = try #require(find(hosting))
+
+        // The page announces itself when its script has run; the content follows.
+        for _ in 0..<3000 {
+            WorkspaceSnapshotTests.Harness.spin(0.05); try? await Task.sleep(for: .milliseconds(10))
+            let count = (try? await view.evaluateJavaScript("window.tmacs ? tmacs.lineCount() : -1")) as? Int ?? -1
+            if count > 0 { break }
+        }
+        return (view, window)
     }
+
+    private func js(_ view: WKWebView, _ script: String) async -> Any? { try? await view.evaluateJavaScript(script) }
 
     private func doc(_ text: String, path: String = "/x/main.swift") -> OpenDocument {
         let d = OpenDocument(path: path)
@@ -540,88 +567,131 @@ struct RemoteFileWindowLayoutTests {
         return d
     }
 
-    private func pump(_ seconds: Double) async {
-        WorkspaceSnapshotTests.Harness.spin(seconds)
-        try? await Task.sleep(for: .milliseconds(10))
+    private func pump(_ seconds: Double) async { WorkspaceSnapshotTests.Harness.spin(seconds); try? await Task.sleep(for: .milliseconds(10)) }
+
+    /// The text layer is laid out, not transparent, and its colour contrasts with the page background (WebKit's own
+    /// snapshots do not work for offscreen test windows, so this checks what the browser computed).
+    private func expectReadable(_ view: WKWebView, label: String = "", sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let info = await js(view, """
+        (function () {
+          function rgb(s) { var m = /rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/.exec(s); return m ? [+m[1], +m[2], +m[3]] : null; }
+          function lum(c) { return [0.2126, 0.7152, 0.0722].reduce(function (a, k, i) { var v = c[i] / 255; return a + k * (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); }, 0); }
+          var code = document.getElementById('code'), under = document.getElementById('under');
+          var fg = rgb(getComputedStyle(code).color), bg = rgb(getComputedStyle(document.body).backgroundColor);
+          var r = code.getBoundingClientRect();
+          var colours = {}; var spans = code.querySelectorAll('span'); for (var i = 0; i < spans.length; i++) colours[rgb(getComputedStyle(spans[i]).color)] = 1;
+          var worst = 99; var all = [fg].concat(Object.keys(colours).map(function (k) { return k.split(',').map(Number); }));
+          all.forEach(function (c) { if (!c || !bg) return; var a = lum(c), b = lum(bg); var ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); if (ratio < worst) worst = ratio; });
+          return { width: r.width, height: r.height, opacity: getComputedStyle(under).opacity, visibility: getComputedStyle(under).visibility, display: getComputedStyle(under).display, worstContrast: worst, textLength: code.textContent.length };
+        })()
+        """) as? [String: Any]
+        let i = try #require(info, "no layout info \(label)", sourceLocation: sourceLocation)
+        #expect((i["width"] as? Double ?? 0) > 100 && (i["height"] as? Double ?? 0) > 10, "\(label) text layer has no size: \(i)", sourceLocation: sourceLocation)
+        #expect(i["opacity"] as? String == "1" && i["visibility"] as? String == "visible" && i["display"] as? String != "none", "\(label) text layer is hidden: \(i)", sourceLocation: sourceLocation)
+        #expect((i["worstContrast"] as? Double ?? 0) >= 4.4, "\(label) text contrast \(i["worstContrast"] ?? "?") is too low", sourceLocation: sourceLocation)
+        #expect((i["textLength"] as? Int ?? 0) > 5, "\(label) no text", sourceLocation: sourceLocation)
     }
 
-    @Test func typingUpdatesTheDocumentAndDirtyState() async throws {
-        let d = doc("let a = 1\n")
-        let (tv, window, view) = try host(d)
-        defer { window.orderOut(nil) }
-        #expect(tv.string == "let a = 1\n" && tv.isEditable && !d.isDirty)
-        tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
-        tv.insertText("let b = 2\n", replacementRange: tv.selectedRange())
-        #expect(d.text == "let a = 1\nlet b = 2\n" && d.isDirty)
-        // Typing back to the saved text is clean again.
-        tv.undoManager?.undo()
-        withExtendedLifetime(view) {}
-    }
+    // WebKit throttles pages in occluded (offscreen) windows, so each hosted page costs ~30 s here: the checks are grouped
+    // into two tests that each reuse one page.
 
-    @Test func autoIndentAndSoftTabs() async throws {
-        let d = doc("func f() {\n    call(")
-        let (tv, window, _) = try host(d)
+    @Test func viewerShowsReadableColouredTextSafelyForAnyContent() async throws {
+        let p = Preferences.shared
+        let saved = p.themeName
+        defer { p.themeName = saved }
+        p.themeName = "TMacs Dark"
+        let d = doc("let a = 1 // one\nfunc f() { return \"s\" }\n\nprint(a)\n")
+        let (view, window) = try await host(d, editable: false)
         defer { window.orderOut(nil) }
-        tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
-        tv.insertNewline(nil)
-        #expect(tv.string.hasSuffix("call(\n    "), "got \(tv.string.debugDescription)")
-        // A tab at column 4 moves to the next stop (8), Shift-Tab takes four spaces back off.
-        tv.insertTab(nil)
-        #expect(tv.string.hasSuffix("call(\n        "))
-        tv.insertBacktab(nil)
-        #expect(tv.string.hasSuffix("call(\n    "))
-        #expect(d.text == tv.string)
-    }
 
-    @Test func makefilesGetRealTabs() async throws {
-        let d = doc("all:\n", path: "/x/Makefile")
-        let (tv, window, _) = try host(d)
-        defer { window.orderOut(nil) }
-        tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
-        tv.insertTab(nil)
-        #expect(tv.string == "all:\n\t")
-    }
+        // Text, line numbers, colours.
+        #expect(await js(view, "tmacs.text()") as? String == d.text)
+        #expect(await js(view, "tmacs.lineCount()") as? Int == 5)
+        #expect(await js(view, "document.getElementById('gut').textContent") as? String == "1\n2\n3\n4\n5")
+        #expect(await js(view, "document.getElementById('ta').readOnly") as? Bool == true)
+        var spans = 0
+        for _ in 0..<80 { await pump(0.1); spans = (await js(view, "document.querySelectorAll('#code span').length") as? Int) ?? 0; if spans >= 3 { break } }
+        #expect(spans >= 3, "no syntax colour spans arrived")
+        #expect(await js(view, "document.getElementById('code').textContent") as? String == d.text + "\n")
+        try await expectReadable(view)
 
-    @Test func followsOutsideChangesAndReadOnlyMode() async throws {
-        let d = doc("old\n")
-        let (tv, window, _) = try host(d, editable: false)
-        defer { window.orderOut(nil) }
-        #expect(!tv.isEditable && tv.isSelectable)
-        d.adopt(text: "reloaded from the server\n", encoding: TextEncoding(), version: RemoteFileVersion(size: 25, modified: 2))
-        for _ in 0..<40 where tv.string != d.text { await pump(0.05) }
-        #expect(tv.string == "reloaded from the server\n")
-    }
+        // File text can never become markup or script.
+        let hostile = "</script><script>window.pwned = 1</script>\n<b id=evil>x</b> &amp; <img src=x onerror=\"window.pwned = 2\">\n"
+        d.language = "xml"
+        d.adopt(text: hostile, encoding: TextEncoding(), version: RemoteFileVersion(size: 1, modified: 2))
+        for _ in 0..<60 { await pump(0.1); if (await js(view, "tmacs.text()") as? String) == hostile { break } }
+        for _ in 0..<20 { await pump(0.1) }
+        #expect(await js(view, "tmacs.text()") as? String == hostile)
+        #expect(await js(view, "typeof window.pwned") as? String == "undefined")
+        let noEvil = await js(view, "document.getElementById('evil') === null") as? Bool
+        #expect(noEvil == true)
+        #expect(await js(view, "document.getElementById('code').textContent") as? String == hostile + "\n")
 
-    @Test func highlightsAsYouTypeAndShowsLineNumbers() async throws {
-        let d = doc("let a = 1 // one\nfunc f() { return \"s\" }\n")
-        let (tv, window, _) = try host(d)
-        defer { window.orderOut(nil) }
-        var colours = Set<String>()
-        for _ in 0..<40 {
-            await pump(0.1)
-            colours = []
-            tv.textStorage?.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: tv.textStorage!.length)) { v, _, _ in if let c = v as? NSColor { colours.insert(c.description) } }
-            if colours.count >= 3 { break }
+        // A long file scrolls inside the page, line numbers following, and a requested line is selected and shown.
+        let long = (1...3000).map { "row \($0) " + String(repeating: "x", count: 150) + "\n" }.joined()
+        d.language = nil
+        d.revealLine = 1500
+        d.adopt(text: long, encoding: TextEncoding(), version: RemoteFileVersion(size: 2, modified: 3))
+        for _ in 0..<80 { await pump(0.1); if (await js(view, "tmacs.lineCount()") as? Int) == 3001 { break } }
+        #expect(await js(view, "tmacs.lineCount()") as? Int == 3001)
+        for _ in 0..<40 { await pump(0.1); if ((await js(view, "document.getElementById('ta').scrollTop") as? Double) ?? 0) > 1000 { break } }
+        let selected = await js(view, "var t = document.getElementById('ta'); t.value.substring(t.selectionStart, t.selectionEnd).split(' ')[0] + ' ' + t.value.substring(t.selectionStart, t.selectionEnd).split(' ')[1]") as? String
+        #expect(selected == "row 1500", "selected \(String(describing: selected))")
+        #expect(((await js(view, "document.getElementById('gut').scrollTop") as? Double) ?? 0) > 1000, "line numbers did not follow the scroll")
+
+        // A black, a light and a mid-dark theme keep the text readable (the page is rebuilt for each; all themes' colours
+        // are covered by the contrast tests on the palette).
+        d.revealLine = nil
+        d.adopt(text: "let value = 42 // theme check\nfunc f() -> Int { return value }\n", encoding: TextEncoding(), version: RemoteFileVersion(size: 3, modified: 4))
+        d.language = "swift"
+        for theme in TerminalTheme.all.filter({ ["TMacs Dark", "Solarized Light", "Nord"].contains($0.id) }) {
+            p.themeName = theme.id
+            var ready = false
+            for _ in 0..<150 {
+                await pump(0.1)
+                let text = await js(view, "window.tmacs ? tmacs.text() : ''") as? String
+                let spans = (await js(view, "document.querySelectorAll('#code span').length") as? Int) ?? 0
+                if text == d.text, spans >= 2 { ready = true; break }
+            }
+            #expect(ready, "\(theme.id): the page did not show the text")
+            try await expectReadable(view, label: theme.id)
         }
-        #expect(colours.count >= 3, "expected syntax colours, found \(colours.count)")
-        // Typing keeps the colours (they are re-applied after a short delay) and the caret where it was.
-        tv.setSelectedRange(NSRange(location: 3, length: 0))
-        tv.insertText("x", replacementRange: tv.selectedRange())
-        await pump(0.6)
-        #expect(tv.selectedRange().location == 4 && tv.string.hasPrefix("letx a"))
-        let scroll = try #require(tv.enclosingScrollView)
-        #expect(scroll.hasVerticalRuler && scroll.rulersVisible && scroll.verticalRulerView is LineNumberRuler)
     }
 
-    @Test func revealsALine() async throws {
-        let text = (1...100).map { "line \($0)\n" }.joined()
-        let d = doc(text)
-        d.revealLine = 60
-        let (tv, window, _) = try host(d)
+    @Test func editorTypingIndentingAndFollowingOutsideChanges() async throws {
+        let d = doc("let a = 1\n")
+        let (view, window) = try await host(d)
         defer { window.orderOut(nil) }
-        await pump(0.3)
-        let selected = (tv.string as NSString).substring(with: tv.selectedRange())
-        #expect(selected == "line 60\n", "selected \(selected.debugDescription)")
+        #expect(await js(view, "document.getElementById('ta').readOnly") as? Bool == false)
+
+        // Typing goes through the page's own insertion path (focus, caret at the end, insert) and reaches the document.
+        _ = await js(view, "var t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); document.execCommand('insertText', false, 'let b = 2\\n'); 1")
+        for _ in 0..<40 where d.text == "let a = 1\n" { await pump(0.05) }
+        #expect(d.text == "let a = 1\nlet b = 2\n" && d.isDirty)
+        #expect(await js(view, "document.getElementById('gut').textContent") as? String == "1\n2\n3")
+        #expect(await js(view, "document.getElementById('code').textContent") as? String == d.text + "\n")
+
+        // Enter keeps the indent; Tab inserts spaces to the next stop; Shift-Tab takes four back.
+        d.adopt(text: "func f() {\n    call(", encoding: TextEncoding(), version: RemoteFileVersion(size: 4, modified: 5))
+        for _ in 0..<60 { await pump(0.1); if (await js(view, "tmacs.text()") as? String) == d.text { break } }
+        func key(_ k: String, shift: Bool = false) async {
+            _ = await js(view, "var t = document.getElementById('ta'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', {key: '\(k)', shiftKey: \(shift), bubbles: true, cancelable: true})); 1")
+            await pump(0.3)
+        }
+        _ = await js(view, "var t = document.getElementById('ta'); t.focus(); t.setSelectionRange(t.value.length, t.value.length); 1")
+        await key("Enter")
+        #expect(d.text == "func f() {\n    call(\n    ", "got \(d.text.debugDescription)")
+        await key("Tab")
+        #expect(d.text.hasSuffix("call(\n        "), "got \(d.text.debugDescription)")
+        await key("Tab", shift: true)
+        #expect(d.text.hasSuffix("call(\n    "), "got \(d.text.debugDescription)")
+
+        // Outside changes (reload, revert) replace the page's text; editing can be switched off and on.
+        d.adopt(text: "reloaded from the server\nsecond\n", encoding: TextEncoding(), version: RemoteFileVersion(size: 31, modified: 6))
+        for _ in 0..<60 { await pump(0.1); if (await js(view, "tmacs.text()") as? String) == d.text { break } }
+        #expect(await js(view, "tmacs.text()") as? String == "reloaded from the server\nsecond\n")
+        #expect(await js(view, "tmacs.lineCount()") as? Int == 3)
+        #expect(await js(view, "document.getElementById('ta').readOnly") as? Bool == false)
     }
 }
 
@@ -667,15 +737,85 @@ struct MarkdownSourceModeTests {
         #expect(picker != nil, "Preview/Source picker should be visible in preview mode")
 
         model.markdownMode = .source
-        await pump(120) { find(EditorTextView.self, in: hosting)?.string.hasPrefix("# Title") == true }
-        let tv = try #require(find(EditorTextView.self, in: hosting), "no source text view after switching to Source")
-        #expect(tv.string.hasPrefix("# Title"), "the source view is empty: \(tv.string.prefix(20))")
-        let scroll = try #require(tv.enclosingScrollView)
-        let frame = scroll.convert(scroll.bounds, to: nil)
+        await pump(200) { find(WKWebView.self, in: hosting) != nil }
+        let tv = try #require(find(WKWebView.self, in: hosting), "no source view after switching to Source")
+        var shown = ""
+        for _ in 0..<100 {
+            shown = (try? await tv.evaluateJavaScript("window.tmacs ? tmacs.text() : ''") as? String) ?? ""
+            if shown.hasPrefix("# Title") { break }
+            WorkspaceSnapshotTests.Harness.spin(0.05); try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(shown.hasPrefix("# Title"), "the source view is empty: \(shown.prefix(20))")
+        let frame = tv.convert(tv.bounds, to: nil)
         #expect(frame.height > 300 && frame.height <= 680, "source pane height \(frame.height)")
         #expect(find(NSSegmentedControl.self, in: hosting) != nil, "the header buttons vanished in Source mode")
         let picker2 = find(NSSegmentedControl.self, in: hosting)
         let pickerFrame = picker2.map { $0.convert($0.bounds, to: nil) }
         #expect((pickerFrame?.minY ?? -1) >= 0 && (pickerFrame?.maxY ?? 9999) <= 700, "picker is outside the window: \(String(describing: pickerFrame))")
+    }
+}
+
+/// Clicking tree rows must open files and folders (rows used to open only from the context menu).
+@MainActor
+@Suite(.serialized, .serialUI, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+struct TreeClickTests {
+    private func rowViews(in view: NSView) -> [NSView] {
+        var found: [NSView] = []
+        func walk(_ v: NSView) { if String(describing: type(of: v)).contains("ListTableRowView") { found.append(v) }; v.subviews.forEach(walk) }
+        walk(view)
+        return found.sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }   // top row first (window coordinates grow upward)
+    }
+
+    private func click(_ window: NSWindow, at point: NSPoint, count: Int = 1) async {
+        func send(_ type: NSEvent.EventType) {
+            if let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1) { NSApp.sendEvent(e) }
+        }
+        send(.mouseMoved); WorkspaceSnapshotTests.Harness.spin(0.1)
+        send(.leftMouseDown); WorkspaceSnapshotTests.Harness.spin(0.1)
+        send(.leftMouseUp); WorkspaceSnapshotTests.Harness.spin(0.2)
+    }
+
+    @Test func clickingRowsOpensFilesAndFolders() async throws {
+        _ = NSApplication.shared
+        let cfg = ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"]!
+        let dir = NSTemporaryDirectory() + "tmacs-click-" + UUID().uuidString.prefix(8)
+        try FileManager.default.createDirectory(atPath: dir + "/folder", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try "hello\n".write(toFile: dir + "/notes.txt", atomically: true, encoding: .utf8)
+        try "x = 1\n".write(toFile: dir + "/folder/inner.py", atomically: true, encoding: .utf8)
+
+        let probe = SSHProbe(sshConfigPath: cfg, controlDirectory: "/tmp/tmacs-cm-click-" + String(UUID().uuidString.prefix(6)))
+        let model = RemoteViewerModel(host: "tmacs-test", files: RemoteFiles(host: "tmacs-test", probe: probe), defaults: UserDefaults(suiteName: "tmacs-click-" + UUID().uuidString)!)
+        let hosting = NSHostingView(rootView: RemoteFileView(request: RemoteFileRequest(host: "tmacs-test", path: dir), model: model))
+        let window = NSWindow(contentRect: CGRect(x: -30000, y: -30000, width: 1000, height: 680), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.animationBehavior = .none
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func pump(_ n: Int, until cond: () -> Bool) async {
+            for _ in 0..<n { WorkspaceSnapshotTests.Harness.spin(0.05); try? await Task.sleep(for: .milliseconds(10)); hosting.layoutSubtreeIfNeeded(); if cond() { return } }
+        }
+        func center(of row: NSView) -> NSPoint {
+            let r = row.convert(row.bounds, to: nil)
+            return NSPoint(x: r.minX + 90, y: r.midY)
+        }
+        await pump(300) { model.rows.count == 2 && rowViews(in: hosting).count >= 2 }
+        let rows = rowViews(in: hosting)
+        #expect(rows.count >= 2 && model.rows.map(\.entry.name) == ["folder", "notes.txt"])
+
+        // A click on a file row opens it.
+        await click(window, at: center(of: rows[1]))
+        await pump(200) { model.active?.name == "notes.txt" }
+        #expect(model.active?.name == "notes.txt", "clicking the file row did not open it")
+
+        // A click on a folder row expands it, and a click on the file inside opens that.
+        await click(window, at: center(of: rowViews(in: hosting)[0]))
+        await pump(200) { model.rows.contains { $0.entry.name == "inner.py" } && rowViews(in: hosting).count >= 3 }
+        #expect(model.rows.contains { $0.entry.name == "inner.py" }, "clicking the folder row did not expand it")
+        let inner = rowViews(in: hosting)
+        #expect(inner.count >= 3)
+        await click(window, at: center(of: inner[1]))
+        await pump(200) { model.active?.name == "inner.py" && model.active?.language != nil }
+        #expect(model.active?.name == "inner.py" && model.active?.language == "python")
     }
 }

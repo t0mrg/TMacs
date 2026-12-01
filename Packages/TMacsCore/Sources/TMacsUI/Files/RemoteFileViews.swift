@@ -212,7 +212,14 @@ public struct RemoteFileView: View {
         let rows = model.rows
         return List(selection: $selection) {
             ForEach(rows) { row in
-                TreeRow(row: row, selected: row.path == model.activePath, toggle: { Task { await model.toggle(row) } })
+                // Rows are real Buttons (they receive clicks reliably inside a List, unlike rows that only carry gestures).
+                TreeRow(row: row, selected: row.path == model.activePath || row.path == selection,
+                        toggle: { Task { await model.toggle(row) } },
+                        open: {
+                            selection = row.path
+                            Task { await model.activate(row) }
+                        },
+                        keep: { if !row.isDirectory { Task { await model.open(row.path, preview: false) } } })
                     .tag(row.path)
                     .contextMenu { contextMenu(for: row) }
             }
@@ -271,7 +278,7 @@ public struct RemoteFileView: View {
             if let doc = model.active {
                 DocumentHeader(model: model, doc: doc)
                 Banners(model: model, doc: doc)
-                content(doc).frame(maxWidth: .infinity, maxHeight: .infinity)
+                content(doc).frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
             } else {
                 Placeholder(symbol: "doc.text.magnifyingglass", title: "Choose a file", detail: "Markdown is rendered; code is highlighted. Use Edit to change a file and save it back.")
             }
@@ -289,17 +296,17 @@ public struct RemoteFileView: View {
         case .image(let image):
             ScrollView([.horizontal, .vertical]) { Image(nsImage: image).padding(16) }
         case .text:
-            CodeEditorView(document: doc, editable: doc.isEditing)
+            CodeWebView(document: doc, editable: doc.isEditing)
         case .markdown:
             if doc.isEditing {
                 HSplitView {
-                    CodeEditorView(document: doc, editable: true).frame(minWidth: 240)
+                    CodeWebView(document: doc, editable: true).frame(minWidth: 240)
                     MarkdownWebView(markdown: doc.text, images: model.inlineImages, theme: Preferences.shared.theme) { link in Task { await model.follow(link: link) } }.frame(minWidth: 240)
                 }
             } else if model.markdownMode == .preview {
                 MarkdownWebView(markdown: doc.text, images: model.inlineImages, theme: Preferences.shared.theme) { link in Task { await model.follow(link: link) } }
             } else {
-                CodeEditorView(document: doc, editable: false)
+                CodeWebView(document: doc, editable: false)
             }
         }
     }
@@ -468,6 +475,8 @@ private struct TreeRow: View {
     let row: RemoteViewerModel.FileRow
     let selected: Bool
     let toggle: () -> Void
+    let open: () -> Void
+    let keep: () -> Void
 
     private var symbol: String {
         if row.isDirectory { return row.isExpanded ? "folder.fill" : "folder" }
@@ -479,25 +488,30 @@ private struct TreeRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Color.clear.frame(width: CGFloat(row.depth) * 14, height: 1)
             if row.isDirectory {
                 Button(action: toggle) {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(row.isExpanded ? 90 : 0)).frame(width: 12, height: 14)
+                        .rotationEffect(.degrees(row.isExpanded ? 90 : 0)).frame(width: 14, height: 18).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             } else {
-                Color.clear.frame(width: 12, height: 1)
+                Color.clear.frame(width: 14, height: 1)
             }
-            Image(systemName: symbol).foregroundStyle(row.isDirectory ? Color.accentColor : Color.secondary).frame(width: 16)
-            Text(row.entry.name).lineLimit(1).truncationMode(.middle).fontWeight(selected ? .semibold : .regular)
-            Spacer(minLength: 4)
-            if row.isLoading { ProgressView().controlSize(.mini) }
-            else if row.entry.kind == .file { Text(ByteCountFormatter.string(fromByteCount: row.entry.size, countStyle: .file)).font(.caption2).foregroundStyle(.tertiary) }
+            Button(action: open) {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol).foregroundStyle(row.isDirectory ? Color.accentColor : Color.secondary).frame(width: 16)
+                    Text(row.entry.name).lineLimit(1).truncationMode(.middle).fontWeight(selected ? .semibold : .regular)
+                    Spacer(minLength: 4)
+                    if row.isLoading { ProgressView().controlSize(.mini) }
+                    else if row.entry.kind == .file { Text(ByteCountFormatter.string(fromByteCount: row.entry.size, countStyle: .file)).font(.caption2).foregroundStyle(.tertiary) }
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded(keep))
         }
-        .padding(.vertical, 1)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { if row.isDirectory { toggle() } }
     }
 }
 
@@ -534,8 +548,13 @@ struct MarkdownWebView: NSViewRepresentable {
 
     /// The `tmacs-remote` scheme must be registered with WebKit: otherwise a document whose base URL uses it makes
     /// macOS look for an application to open the URL ("There is no application set to open the URL ...").
+    /// One process pool for every web view of the app: each pool launches its own WebContent process (seconds), so
+    /// sharing keeps later views instant.
+    static let sharedProcessPool = WKProcessPool()
+
     static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
+        configuration.processPool = sharedProcessPool
         configuration.setURLSchemeHandler(PrivateSchemeHandler(), forURLScheme: "tmacs-remote")
         return configuration
     }
