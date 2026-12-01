@@ -46,6 +46,8 @@ public enum RemoteFileError: Error, Equatable, LocalizedError {
     case failed(String)
     /// The file on the server is no longer the one that was opened (someone else changed or removed it).
     case conflict(current: RemoteFileVersion?)
+    case alreadyExists(String)
+    case notEmpty(String)
 
     public var errorDescription: String? {
         switch self {
@@ -56,6 +58,8 @@ public enum RemoteFileError: Error, Equatable, LocalizedError {
         case .connection(let m): "Could not reach the server: \(m)"
         case .failed(let m): m
         case .conflict: "The file was changed on the server since it was opened."
+        case .alreadyExists(let p): "“\(p)” already exists."
+        case .notEmpty(let p): "“\(p)” is not empty, so it was not deleted."
         }
     }
 }
@@ -166,6 +170,40 @@ public struct RemoteFiles: Sendable {
         case "ISDIR": throw RemoteFileError.isADirectory(path)
         case "DENIED": throw RemoteFileError.permissionDenied(path)
         default: throw RemoteFileError.failed(r.err.isEmpty ? "Could not save \(path)" : r.err.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    // MARK: Managing files
+
+    /// Creates a directory (not recursive; fails if it exists).
+    public func makeDirectory(_ path: String) async throws {
+        let p = Self.shellPath(path)
+        let r = try await run("[ -e \(p) ] && { echo EXISTS; exit 3; }; [ -d \"$(dirname \(p))\" ] || { echo NOENT; exit 3; }; mkdir -- \(p) 2>/dev/null && echo OK || echo DENIED")
+        try Self.interpret(r.out, path: path)
+    }
+
+    /// Renames or moves within the server without overwriting anything.
+    public func rename(_ path: String, to newPath: String) async throws {
+        let from = Self.shellPath(path), to = Self.shellPath(newPath)
+        let r = try await run("[ -e \(from) ] || { echo NOENT; exit 3; }; [ -e \(to) ] && { echo EXISTS; exit 3; }; mv -n -- \(from) \(to) 2>/dev/null && echo OK || echo DENIED")
+        try Self.interpret(r.out, path: newPath, missing: path)
+    }
+
+    /// Deletes a file, a symlink, or an empty directory. Directories with content are refused.
+    public func remove(_ path: String) async throws {
+        let p = Self.shellPath(path)
+        let r = try await run("if [ -L \(p) ] || [ -f \(p) ]; then rm -f -- \(p) 2>/dev/null && echo OK || echo DENIED; elif [ -d \(p) ]; then if [ -n \"$(ls -A -- \(p) 2>/dev/null)\" ]; then echo NOTEMPTY; exit 3; fi; rmdir -- \(p) 2>/dev/null && echo OK || echo DENIED; else echo NOENT; exit 3; fi")
+        try Self.interpret(r.out, path: path)
+    }
+
+    private static func interpret(_ out: Data, path: String, missing: String? = nil) throws {
+        switch String(decoding: out, as: UTF8.self).split(separator: "\n").first.map(String.init) {
+        case "OK": return
+        case "EXISTS": throw RemoteFileError.alreadyExists(path)
+        case "NOENT": throw RemoteFileError.notFound(missing ?? path)
+        case "NOTEMPTY": throw RemoteFileError.notEmpty(path)
+        case "DENIED": throw RemoteFileError.permissionDenied(path)
+        default: throw RemoteFileError.failed("Unexpected reply from the server")
         }
     }
 

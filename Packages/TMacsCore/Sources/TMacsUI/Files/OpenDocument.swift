@@ -56,7 +56,8 @@ final class OpenDocument: Identifiable {
     }
 
     let id = UUID()
-    let path: String
+    /// Changes when the file is renamed on the server.
+    var path: String
     var kind: Kind = .unloaded
     /// The editor buffer (LF line endings).
     var text = "" { didSet { isDirty = text != savedText } }

@@ -5,7 +5,7 @@ import TMacsCore
 
 /// Syntax highlighting helpers shared by the read-only viewer and the editor.
 @MainActor enum CodeHighlighting {
-    static let limit = 250_000
+    nonisolated static let limit = 250_000
 
     static func highlighted(_ text: String, language: String?, dark: Bool, font: NSFont) -> (string: NSAttributedString, background: NSColor?) {
         let plain = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: Preferences.shared.theme.foregroundColor])
@@ -28,6 +28,38 @@ import TMacsCore
         tv.setSelectedRange(range)
         tv.scrollRangeToVisible(range)
         tv.showFindIndicator(for: range)
+    }
+}
+
+/// Runs syntax highlighting on its own thread. highlight.js can take many seconds on unlucky input (a 60 KB Markdown
+/// file of long table-like lines took 17 s), so it must never run on the main thread: the text shows plain at once and
+/// gets its colours when the work is done. A language that proves slow is skipped from then on.
+final class HighlightEngine: @unchecked Sendable {
+    static let shared = HighlightEngine()
+
+    struct Output: @unchecked Sendable { let string: NSAttributedString; let background: NSColor? }
+
+    private let queue = DispatchQueue(label: "tmacs.highlight", qos: .userInitiated)
+    private var highlightr: Highlightr?
+    private var slowLanguages = Set<String>()
+    /// Largest input worth colouring; Markdown's grammar is the slowest, and colours there matter least.
+    static func sizeLimit(for language: String) -> Int { language == "markdown" ? 40_000 : 250_000 }
+
+    func highlight(_ text: String, language: String?, dark: Bool, fontName: String, fontSize: CGFloat, foreground: NSColor,
+                   completion: @escaping @Sendable (Output?) -> Void) {
+        guard let language, text.utf8.count <= Self.sizeLimit(for: language) else { completion(nil); return }
+        queue.async { [self] in
+            guard !slowLanguages.contains(language) else { completion(nil); return }
+            let started = Date()
+            if highlightr == nil { highlightr = Highlightr() }
+            guard let h = highlightr else { completion(nil); return }
+            let font = (fontName.isEmpty ? nil : NSFont(name: fontName, size: fontSize)) ?? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            h.setTheme(to: dark ? "atom-one-dark" : "atom-one-light")
+            h.theme.setCodeFont(font)
+            let result = h.highlight(text, as: language, fastRender: true)
+            if Date().timeIntervalSince(started) > 3 { slowLanguages.insert(language) }
+            completion(result.map { Output(string: $0, background: h.theme.themeBackgroundColor) })
+        }
     }
 }
 
@@ -178,6 +210,11 @@ struct CodeEditorView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(document) }
 
+    /// Takes whatever space it is offered (a long file must scroll inside the view, never size the view).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: proposal.height ?? 300)
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let c = context.coordinator
         guard let tv = c.textView else { return }
@@ -233,23 +270,41 @@ struct CodeEditorView: NSViewRepresentable {
             highlight(background: false)
         }
 
-        /// Re-applies syntax colours to the whole buffer (debounced while typing; skipped for very large files).
+        private var generation = 0
+
+        /// Re-applies syntax colours to the whole buffer (debounced while typing). The work happens on the highlight
+        /// thread; if the text changed meanwhile the result is dropped (the next pass will colour it).
         func highlight(background initial: Bool) {
             pending?.cancel()
+            generation += 1
+            let mine = generation
+            let theme = Preferences.shared.theme
+            let (fontName, fontSize) = (Preferences.shared.fontName, CGFloat(Preferences.shared.fontSize))
+            if let tv = textView {
+                tv.backgroundColor = theme.backgroundColor
+                tv.enclosingScrollView?.backgroundColor = theme.backgroundColor
+            }
             pending = Task { @MainActor [weak self] in
                 if !initial { try? await Task.sleep(for: .milliseconds(250)) }
-                guard let self, !Task.isCancelled, let tv = self.textView, let storage = tv.textStorage else { return }
-                let theme = Preferences.shared.theme
-                let result = CodeHighlighting.highlighted(tv.string, language: self.document.language, dark: theme.isDark, font: Theme.font)
-                if let bg = result.background { tv.backgroundColor = bg; tv.enclosingScrollView?.backgroundColor = bg } else {
-                    tv.backgroundColor = theme.backgroundColor; tv.enclosingScrollView?.backgroundColor = theme.backgroundColor
+                guard let self, !Task.isCancelled, let tv = self.textView else { return }
+                let snapshot = tv.string
+                HighlightEngine.shared.highlight(snapshot, language: self.document.language, dark: theme.isDark, fontName: fontName, fontSize: fontSize,
+                                                 foreground: theme.foregroundColor) { output in
+                    Task { @MainActor [weak self] in
+                        guard let self, mine == self.generation, let output, let tv = self.textView, let storage = tv.textStorage,
+                              tv.string == snapshot, output.string.length == storage.length else { return }
+                        if let bg = output.background { tv.backgroundColor = bg; tv.enclosingScrollView?.backgroundColor = bg }
+                        // One bulk replacement (the text is identical, only the colours differ): applying thousands of
+                        // attribute runs one by one made TextKit re-layout after each.
+                        let selection = tv.selectedRanges
+                        let origin = tv.enclosingScrollView?.contentView.bounds.origin
+                        self.programmatic = true
+                        storage.setAttributedString(output.string)
+                        self.programmatic = false
+                        tv.selectedRanges = selection
+                        if let origin { tv.enclosingScrollView?.contentView.scroll(to: origin) }
+                    }
                 }
-                guard result.string.length == storage.length else { return }
-                storage.beginEditing()
-                result.string.enumerateAttributes(in: NSRange(location: 0, length: result.string.length)) { attrs, range, _ in
-                    storage.setAttributes(attrs, range: range)
-                }
-                storage.endEditing()
             }
         }
     }
