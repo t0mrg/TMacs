@@ -24,6 +24,9 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 UsePAM no
+# Many tests connect at once; the defaults (10 unauthenticated connections) drop some of them.
+MaxStartups 100:30:200
+MaxSessions 100
 StrictModes no
 AllowUsers $(id -un)
 SetEnv PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin TMUX_TMPDIR=$KEYS/tmux

@@ -105,6 +105,44 @@ extension WorkspaceController {
     public func closeActivePane() { if let p = activePane { closePane(p) } }
     public func closeActiveWindow() { if let w = state.activeWindow { closeWindow(w) } }
     public func toggleActiveZoom() { if let p = activePane { toggleZoom(p) } }
+    // MARK: Remote files (E9)
+
+    private func activePaneCwd() async -> String? {
+        guard let p = activePane else { return nil }
+        let line = (try? await client.send("display-message -p -t \(p) '#{pane_current_path}'"))?.first
+        return line.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Opens the remote file window at the active pane's current directory.
+    public func browseRemoteFiles() {
+        guard let host, let open = openRemoteFile else { return }
+        Task { open(RemoteFileRequest(host: host, path: await activePaneCwd() ?? "~")) }
+    }
+
+    /// Opens the path selected in the active pane (`file:line:col` is understood; relative paths use the pane's directory).
+    public func openSelectedPath() {
+        guard let host, let open = openRemoteFile, let p = activePane, let text = terminals[p]?.selectedText, let ref = PathReference.parse(text) else { NSSound.beep(); return }
+        Task { open(RemoteFileRequest(host: host, path: ref.resolved(in: await activePaneCwd()), line: ref.line)) }
+    }
+
+    /// Asks for a path and opens it.
+    public func openRemoteFilePrompt() {
+        guard let host, let open = openRemoteFile else { return }
+        Task { @MainActor in
+            let cwd = await activePaneCwd()
+            let alert = NSAlert()
+            alert.messageText = "Open remote file or folder"
+            alert.informativeText = "On \(host). Relative paths start from the active pane's directory."
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+            field.placeholderString = "~/notes.md or src/main.swift:42"
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Open"); alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn, let ref = PathReference.parse(field.stringValue) else { return }
+            open(RemoteFileRequest(host: host, path: ref.resolved(in: cwd), line: ref.line))
+        }
+    }
+
     public func renameActiveWindow() { renamingWindow = state.activeWindow }
 }
 
@@ -154,6 +192,10 @@ public struct WorkspaceCommands: Commands {
         CommandMenu("Session") {
             Button("New Tab") { workspace?.newWindow() }.keyboardShortcut("t")
             Button("Rename Tab") { workspace?.renameActiveWindow() }.keyboardShortcut("r", modifiers: [.command, .shift])
+            Divider()
+            Button("Browse Remote Files Here") { workspace?.browseRemoteFiles() }.keyboardShortcut("b", modifiers: [.command, .option])
+            Button("Open Selected Path") { workspace?.openSelectedPath() }.keyboardShortcut("o", modifiers: [.command, .option])
+            Button("Open Remote File…") { workspace?.openRemoteFilePrompt() }.keyboardShortcut("o", modifiers: [.command, .shift])
             Divider()
             Button("Next Tab") { workspace?.nextWindow() }.keyboardShortcut("]", modifiers: [.command, .shift])
             Button("Previous Tab") { workspace?.previousWindow() }.keyboardShortcut("[", modifiers: [.command, .shift])

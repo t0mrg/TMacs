@@ -29,7 +29,7 @@ public final class WorkspaceController {
     public internal(set) var prefixPending = false
     @ObservationIgnored var prefixHandler = PrefixKeyHandler()
 
-    @ObservationIgnored private var terminals: [PaneID: PaneTerminal] = [:]
+    @ObservationIgnored var terminals: [PaneID: PaneTerminal] = [:]
     @ObservationIgnored private var viewport: (cols: Int, rows: Int)?
     @ObservationIgnored private var sentViewport: (cols: Int, rows: Int)?
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
@@ -62,6 +62,10 @@ public final class WorkspaceController {
     public private(set) var connection: ConnectionState = .connecting
     /// Bumped whenever a new tmux connection replaces the old one, so views drop stale per-pane state.
     public private(set) var generation = 0
+    /// The ssh host (alias) this workspace is connected to, when it was created by `connect`.
+    public private(set) var host: String?
+    /// Set by the app to open a remote file window.
+    @ObservationIgnored public var openRemoteFile: ((RemoteFileRequest) -> Void)?
 
     public var client: ControlClient { model.client }
 
@@ -91,6 +95,7 @@ public final class WorkspaceController {
         }
         let first = try factory()
         let controller = WorkspaceController(client: first.client, transport: first.transport, factory: factory)
+        controller.host = host
         controller.start()
         return controller
     }

@@ -82,6 +82,9 @@ public final class PaneTerminal: NSObject, TerminalViewDelegate {
     var onBackpressure: ((Bool) -> Void)?
     var backlog: Int { queuedBytes }
 
+    /// The text currently selected in the terminal, if any.
+    var selectedText: String? { view.getSelection() }
+
     /// Live output from tmux.
     func receive(_ bytes: [UInt8]) {
         if restoring { held.append(bytes) } else { enqueue(bytes) }
