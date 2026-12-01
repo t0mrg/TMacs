@@ -115,6 +115,9 @@ private struct TerminalPane: View {
             Picker("Scrollback", selection: $prefs.scrollbackLines) {
                 ForEach([1_000, 5_000, 10_000, 50_000, 100_000], id: \.self) { Text("\($0.formatted()) lines").tag($0) }
             }
+            Picker("Bell", selection: $prefs.bell) {
+                ForEach(Preferences.BellMode.allCases) { Text($0.title).tag($0) }
+            }
             Toggle("Use Option as Meta key", isOn: $prefs.optionAsMeta)
             Toggle("Confirm before closing a pane or tab", isOn: $prefs.confirmClose)
             Text("Scrollback is what each pane keeps in TMacs, and it is also seeded from tmux's history when a pane is shown. Scroll with the trackpad or mouse wheel; select text with the mouse and copy with ⌘C; search with ⌘F.")

@@ -172,3 +172,7 @@ User report: dropping a dragged pane did not move it; dragging tabs moved the wi
 ## 2026-12-01 - Pane separation slider (0.2.2)
 
 Inactive panes were still hard to tell apart. Settings > Appearance > **Pane separation** (0-100%, default 60%) now sets how strongly the gutter and pane borders stand out. The gutter's contrast against the pane background runs from 1.15:1 to 3:1; borders reach 3:1 to 9:1 against the pane and 2.2:1 to 3.5:1 against the gutter. Borders now blend toward pure white (dark themes) or black (light themes) instead of toward the text colour, because some themes (Nord, Solarized) have text too close to their background to leave room for a border that stands out from the gutter; the gutter maximum is capped at 3:1 for the same reason (found by the monotonicity test failing for Nord at 100%). Tests cover all themes at several strengths and re-check the rendered pixels at 0%, 60% and 100%. Also de-flaked the scrollback capture test (the shell redraws its prompt between two captures).
+
+## 2026-12-01 - Bell off by default (0.2.3)
+
+The terminal bell (BEL, e.g. readline on Delete at an empty prompt) is now silent by default. Settings > Terminal > Bell: Off (default), Sound, Visual flash, Sound and flash, mapped to SwiftTerm's `bellStyle`. tmux's own bell marker on tabs (the orange dot) is unaffected. Existing installs get the new default too, since the setting did not exist before.

@@ -11,6 +11,15 @@ public final class Preferences {
         public var id: String { rawValue }
     }
 
+    /// What the terminal does when a program rings the bell (BEL). Off by default.
+    public enum BellMode: String, CaseIterable, Identifiable, Sendable {
+        case off, sound, visual, both
+        public var id: String { rawValue }
+        public var title: String {
+            switch self { case .off: "Off"; case .sound: "Sound"; case .visual: "Visual flash"; case .both: "Sound and flash" }
+        }
+    }
+
     private let defaults: UserDefaults
 
     public var themeName: String { didSet { save(themeName, "themeName"); push() } }
@@ -29,6 +38,7 @@ public final class Preferences {
     public var textContrast: Double { didSet { save(textContrast, "textContrast") } }
     /// How strongly panes are separated by the gutter and their borders: 0 (subtle) to 1 (very strong).
     public var paneContrast: Double { didSet { save(paneContrast, "paneContrast"); push() } }
+    public var bell: BellMode { didSet { save(bell.rawValue, "bell") } }
     public var optionAsMeta: Bool { didSet { save(optionAsMeta, "optionAsMeta") } }
     public var confirmClose: Bool { didSet { save(confirmClose, "confirmClose") } }
 
@@ -48,6 +58,7 @@ public final class Preferences {
         paneContrast = min(1, max(0, defaults.object(forKey: "paneContrast") as? Double ?? TerminalTheme.defaultSeparation))
         let tc = defaults.object(forKey: "textContrast") as? Double ?? 4.5
         textContrast = min(7, max(1, tc))
+        bell = BellMode(rawValue: defaults.string(forKey: "bell") ?? "") ?? .off
         optionAsMeta = defaults.object(forKey: "optionAsMeta") as? Bool ?? true
         confirmClose = defaults.object(forKey: "confirmClose") as? Bool ?? false
         push()
@@ -60,7 +71,7 @@ public final class Preferences {
 
     public func resetToDefaults() {
         themeName = TerminalTheme.tmacsDark.id; fontName = ""; fontSize = 13
-        windowOpacity = 1; windowBlur = true; textContrast = 4.5; paneContrast = TerminalTheme.defaultSeparation; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
+        windowOpacity = 1; windowBlur = true; textContrast = 4.5; paneContrast = TerminalTheme.defaultSeparation; bell = .off; cursorShape = .block; cursorBlink = true; scrollbackLines = 10_000; optionAsMeta = true; confirmClose = false
     }
 
     /// Installed fixed-width font families (computed once; this walks every font).
