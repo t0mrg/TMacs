@@ -132,8 +132,14 @@ struct IntegrationTests {
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline, !seen.text.contains("\r\nhist-done\r\n") { try await Task.sleep(for: .milliseconds(100)) }
 
-        let screen = try await c.capturePane(pane)
-        let full = try await c.capturePane(pane, history: 1000)
+        // The shell may still be redrawing its prompt: take both captures again until the screen has settled.
+        var screen = try await c.capturePane(pane)
+        var full = try await c.capturePane(pane, history: 1000)
+        for _ in 0..<30 where Array(full.lines.suffix(screen.lines.count)) != screen.lines || full.cursorY != screen.cursorY {
+            try await Task.sleep(for: .milliseconds(100))
+            screen = try await c.capturePane(pane)
+            full = try await c.capturePane(pane, history: 1000)
+        }
         #expect(screen.lines.count <= 50 && !screen.lines.contains("1"))
         #expect(full.lines.count > screen.lines.count)
         #expect(full.lines.contains("1") && full.lines.contains("150"))

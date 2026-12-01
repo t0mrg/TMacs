@@ -266,8 +266,8 @@ struct InteractionTests {
     /// a border just outside each pane, and an accent ring on the active pane.
     @Test func panesHaveVisibleBordersInTheGutter() async throws {
         let p = Preferences.shared
-        let saved = (p.themeName, p.windowOpacity)
-        defer { p.themeName = saved.0; p.windowOpacity = saved.1 }
+        let saved = (p.themeName, p.windowOpacity, p.paneContrast)
+        defer { p.themeName = saved.0; p.windowOpacity = saved.1; p.paneContrast = saved.2 }
         p.windowOpacity = 1
         let h = try Harness(session: session("border"))
         defer { Task { await h.cleanup() } }
@@ -291,8 +291,9 @@ struct InteractionTests {
             return (UInt32((s.redComponent * 255).rounded()) << 16) | (UInt32((s.greenComponent * 255).rounded()) << 8) | UInt32((s.blueComponent * 255).rounded())
         }
 
-        for name in ["TMacs Dark", "Solarized Light"] {
+        for (name, sep) in [("TMacs Dark", 0.6), ("Solarized Light", 0.6), ("TMacs Dark", 1.0), ("TMacs Dark", 0.0)] {
             p.themeName = name
+            p.paneContrast = sep
             await h.pump(0.5)
             let theme = TerminalTheme.named(name)
             let rep = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
@@ -307,7 +308,7 @@ struct InteractionTests {
             let left = panes.min { $0.frame.minX < $1.frame.minX }!, right = panes.max { $0.frame.minX < $1.frame.minX }!
             let gapX = (left.frame.maxX + right.frame.minX) / 2
             let gapPx = pxAt(gapX, left.frame.midY), marginPx = pxAt(4, 4)
-            let gutterRGB = rgb(theme.gutterColor), borderRGB = rgb(theme.borderColor)
+            let gutterRGB = rgb(theme.gutterColor(separation: sep)), borderRGB = rgb(theme.borderColor(separation: sep))
             // The accent colour is dynamic: resolve it the way the canvas draws it (in its own appearance).
             nonisolated(unsafe) var accentRGB: UInt32 = 0
             canvas.effectiveAppearance.performAsCurrentDrawingAppearance { accentRGB = rgb(Theme.accent) }
