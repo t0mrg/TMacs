@@ -182,20 +182,20 @@ struct RemoteViewerModelTests {
         defer { try? FileManager.default.removeItem(atPath: d) }
         let m = model()
         await m.start(RemoteFileRequest(host: "tmacs-test", path: d))
-        #expect(m.visibleEntries.first?.name == "docs")   // folders first
-        #expect(!m.visibleEntries.contains { $0.name == ".secret" })
+        #expect(m.rows.first?.entry.name == "docs")   // folders first
+        #expect(!m.rows.contains { $0.entry.name == ".secret" })
         m.showHidden = true
-        #expect(m.visibleEntries.contains { $0.name == ".secret" })
+        #expect(m.rows.contains { $0.entry.name == ".secret" })
 
-        await m.activate(try #require(m.visibleEntries.first { $0.name == "README.md" }))
+        await m.activate(try #require(m.rows.first { $0.entry.name == "README.md" }))
         let readme = try #require(m.active)
         guard case .markdown = readme.kind else { Issue.record("expected markdown, got \(readme.kind)"); return }
         #expect(readme.text.hasPrefix("# Hello") && readme.truncatedFrom == nil && readme.canEdit)
         #expect(m.inlineImages["docs/pic.png"]?.hasPrefix("data:image/png;base64,") == true)
 
-        await m.activate(try #require(m.visibleEntries.first { $0.name == "main.swift" }))
+        await m.activate(try #require(m.rows.first { $0.entry.name == "main.swift" }))
         #expect(m.active?.language == "swift")
-        await m.activate(try #require(m.visibleEntries.first { $0.name == "data.bin" }))
+        await m.activate(try #require(m.rows.first { $0.entry.name == "data.bin" }))
         guard case .binary(let size) = m.active?.kind else { Issue.record("expected binary"); return }
         #expect(size == 6)
     }
@@ -355,6 +355,96 @@ struct RemoteViewerModelTests {
         #expect(doc.truncatedFrom == nil && doc.canEdit && doc.text == big)
     }
 
+    @Test func theTreeExpandsFiltersAndReloads() async throws {
+        let d = try scratch()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        try FileManager.default.createDirectory(atPath: d + "/docs/deep", withIntermediateDirectories: true)
+        try "x".write(toFile: d + "/docs/deep/needle.txt", atomically: true, encoding: .utf8)
+        let m = model()
+        await m.start(RemoteFileRequest(host: "tmacs-test", path: d))
+        #expect(m.rows.map(\.depth) == [0, 0, 0, 0] && m.rows.map(\.entry.name) == ["docs", "data.bin", "main.swift", "README.md"])
+
+        let docs = try #require(m.rows.first { $0.entry.name == "docs" })
+        await m.toggle(docs)
+        #expect(m.rows.map(\.entry.name) == ["docs", "deep", "guide.md", "pic.png", "data.bin", "main.swift", "README.md"])
+        #expect(m.rows.first { $0.entry.name == "deep" }?.depth == 1)
+        await m.toggle(try #require(m.rows.first { $0.entry.name == "deep" }))
+        #expect(m.rows.contains { $0.entry.name == "needle.txt" && $0.depth == 2 })
+
+        // Filtering keeps the folders that lead to a match.
+        m.filter = "needle"
+        #expect(m.rows.map(\.entry.name) == ["docs", "deep", "needle.txt"])
+        m.filter = "GUIDE"
+        #expect(m.rows.map(\.entry.name) == ["docs", "guide.md"] || m.rows.map(\.entry.name).contains("guide.md"))
+        m.filter = ""
+
+        // Collapsing hides the content but remembers it; clicking a file opens it, a folder does not open a tab.
+        m.collapse(try #require(m.rows.first { $0.entry.name == "docs" }))
+        #expect(!m.rows.contains { $0.entry.name == "guide.md" })
+        await m.activate(try #require(m.rows.first { $0.entry.name == "docs" }))   // folder row: toggles open again
+        #expect(m.tabs.isEmpty && m.rows.contains { $0.entry.name == "guide.md" })
+
+        // Reload sees changes made elsewhere, in every open folder.
+        try "new".write(toFile: d + "/docs/added.txt", atomically: true, encoding: .utf8)
+        await m.reload()
+        #expect(m.rows.contains { $0.entry.name == "added.txt" })
+        // Making a folder the root resets the tree.
+        await m.setRoot(d + "/docs")
+        #expect(m.directory?.path.hasSuffix("/docs") == true && m.rows.first?.entry.name == "deep" && m.rows.allSatisfy { $0.depth == 0 })
+    }
+
+    @Test func createsRenamesAndDeletesFromTheTree() async throws {
+        let d = try scratch()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let m = model()
+        await m.start(RemoteFileRequest(host: "tmacs-test", path: d))
+        let root = try #require(m.directory?.path)   // the server's canonical path (macOS: /private/var/...)
+
+        // New file opens in edit mode; new folder appears expanded.
+        let created = await m.createFile(named: "notes.md", in: root)
+        #expect(created && FileManager.default.fileExists(atPath: d + "/notes.md"))
+        #expect(m.active?.name == "notes.md" && m.active?.isEditing == true)
+        let again = await m.createFile(named: "notes.md", in: root)
+        #expect(!again && m.operationError?.contains("already exists") == true)
+        m.operationError = nil
+        for bad in ["", " ", "a/b", ".", ".."] { let ok = await m.createFolder(named: bad, in: root); #expect(!ok, "\(bad.debugDescription) should be refused") }
+        m.operationError = nil
+        let madeFolder = await m.createFolder(named: "sub", in: root)
+        #expect(madeFolder && m.rows.contains { $0.entry.name == "sub" })
+        let madeInside = await m.createFile(named: "inside.txt", in: root + "/sub")
+        #expect(madeInside && FileManager.default.fileExists(atPath: d + "/sub/inside.txt"))
+        #expect(m.rows.contains { $0.entry.name == "inside.txt" && $0.depth == 1 })
+
+        // Rename: the open tab follows; refused while the tab has unsaved changes.
+        let notes = try #require(m.active)
+        _ = notes
+        let tab = try #require(m.tabs.first { $0.name == "notes.md" })
+        tab.text = "dirty"
+        let refused = await m.rename(root + "/notes.md", to: "renamed.md")
+        #expect(!refused && m.operationError?.contains("unsaved") == true)
+        m.operationError = nil
+        await m.save(tab)
+        let renamed = await m.rename(root + "/notes.md", to: "renamed.md")
+        #expect(renamed)
+        #expect(tab.path == root + "/renamed.md" && FileManager.default.fileExists(atPath: d + "/renamed.md") && !FileManager.default.fileExists(atPath: d + "/notes.md"))
+        #expect(m.rows.contains { $0.entry.name == "renamed.md" } && !m.rows.contains { $0.entry.name == "notes.md" })
+        let clash = await m.rename(root + "/renamed.md", to: "main.swift")
+        #expect(!clash)   // exists
+        m.operationError = nil
+
+        // Delete: files go (and their tabs close); folders only when empty.
+        let deletedFile = await m.delete(root + "/renamed.md")
+        #expect(deletedFile)
+        #expect(!FileManager.default.fileExists(atPath: d + "/renamed.md") && !m.tabs.contains { $0.name == "renamed.md" })
+        let deletedFull = await m.delete(root + "/sub")
+        #expect(!deletedFull && m.operationError?.contains("not empty") == true)
+        m.operationError = nil
+        let a = await m.delete(root + "/sub/inside.txt")
+        let b = await m.delete(root + "/sub")
+        #expect(a && b)
+        #expect(!m.rows.contains { $0.entry.name == "sub" })
+    }
+
     @Test func restoresFolderAndTabsNextTime() async throws {
         let d = try scratch()
         defer { try? FileManager.default.removeItem(atPath: d) }
@@ -394,7 +484,7 @@ struct RemoteFileWindowLayoutTests {
         let dir = NSTemporaryDirectory() + "tmacs-layout-" + UUID().uuidString.prefix(8)
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: dir) }
-        try String(repeating: "line of code\n", count: 200).write(toFile: dir + "/code.txt", atomically: true, encoding: .utf8)
+        try String(repeating: "line of code\n", count: 5000).write(toFile: dir + "/code.txt", atomically: true, encoding: .utf8)
         try "# Doc\n\ntext\n".write(toFile: dir + "/doc.md", atomically: true, encoding: .utf8)
 
         let probe = SSHProbe(sshConfigPath: cfg, controlDirectory: "/tmp/tmacs-cm-lay-" + String(UUID().uuidString.prefix(6)))
@@ -418,6 +508,9 @@ struct RemoteFileWindowLayoutTests {
         let scroll = try #require(tv.enclosingScrollView)
         let frameInWindow = scroll.convert(scroll.bounds, to: nil)
         #expect(frameInWindow.height > 400, "file pane is only \(frameInWindow.height)pt tall in a 680pt window")
+        // A long file must scroll inside the pane, not make the pane as tall as the file (which pushes the header out).
+        #expect(frameInWindow.height <= 680, "file pane is \(frameInWindow.height)pt tall: taller than the whole window")
+        #expect(window.contentView!.bounds.height - frameInWindow.maxY >= 0 || frameInWindow.minY >= 0, "pane extends beyond the window")
         #expect(frameInWindow.width > 500, "file pane is only \(frameInWindow.width)pt wide in a 1000pt window")
     }
 }
@@ -529,5 +622,60 @@ struct RemoteFileWindowLayoutTests {
         await pump(0.3)
         let selected = (tv.string as NSString).substring(with: tv.selectedRange())
         #expect(selected == "line 60\n", "selected \(selected.debugDescription)")
+    }
+}
+
+@MainActor
+@Suite(.serialized, .serialUI, .enabled(if: ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"] != nil))
+struct MarkdownSourceModeTests {
+    private func find<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+        if let v = view as? V { return v }
+        for s in view.subviews { if let f = find(type, in: s) { return f } }
+        return nil
+    }
+
+    @Test func switchingToSourceShowsTheTextAndKeepsTheHeader() async throws {
+        _ = NSApplication.shared
+        let cfg = ProcessInfo.processInfo.environment["TMACS_TEST_SSH_CONFIG"]!
+        let dir = NSTemporaryDirectory() + "tmacs-src-" + UUID().uuidString.prefix(8)
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let md = "# Title\n\n" + (1...400).map { "Paragraph number \($0) with some **bold** words.\n" }.joined(separator: "\n")
+        try md.write(toFile: dir + "/long.md", atomically: true, encoding: .utf8)
+
+        let probe = SSHProbe(sshConfigPath: cfg, controlDirectory: "/tmp/tmacs-cm-src-" + String(UUID().uuidString.prefix(6)))
+        let model = RemoteViewerModel(host: "tmacs-test", files: RemoteFiles(host: "tmacs-test", probe: probe), defaults: UserDefaults(suiteName: "tmacs-src-" + UUID().uuidString)!)
+        let request = RemoteFileRequest(host: "tmacs-test", path: dir + "/long.md")
+        let hosting = NSHostingView(rootView: RemoteFileView(request: request, model: model))
+        let window = NSWindow(contentRect: CGRect(x: -30000, y: -30000, width: 1000, height: 680), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        func pump(_ n: Int, until cond: () -> Bool) async {
+            for _ in 0..<n {
+                WorkspaceSnapshotTests.Harness.spin(0.05); try? await Task.sleep(for: .milliseconds(10)); hosting.layoutSubtreeIfNeeded()
+                if cond() { return }
+            }
+        }
+        await pump(300) { model.active?.text.hasPrefix("# Title") == true }
+        #expect(model.active?.text.hasPrefix("# Title") == true)
+        await pump(60) { find(NSSegmentedControl.self, in: hosting) != nil }
+        let picker = find(NSSegmentedControl.self, in: hosting)
+        #expect(picker != nil, "Preview/Source picker should be visible in preview mode")
+
+        model.markdownMode = .source
+        await pump(120) { find(EditorTextView.self, in: hosting)?.string.hasPrefix("# Title") == true }
+        let tv = try #require(find(EditorTextView.self, in: hosting), "no source text view after switching to Source")
+        #expect(tv.string.hasPrefix("# Title"), "the source view is empty: \(tv.string.prefix(20))")
+        let scroll = try #require(tv.enclosingScrollView)
+        let frame = scroll.convert(scroll.bounds, to: nil)
+        #expect(frame.height > 300 && frame.height <= 680, "source pane height \(frame.height)")
+        #expect(find(NSSegmentedControl.self, in: hosting) != nil, "the header buttons vanished in Source mode")
+        let picker2 = find(NSSegmentedControl.self, in: hosting)
+        let pickerFrame = picker2.map { $0.convert($0.bounds, to: nil) }
+        #expect((pickerFrame?.minY ?? -1) >= 0 && (pickerFrame?.maxY ?? 9999) <= 700, "picker is outside the window: \(String(describing: pickerFrame))")
     }
 }

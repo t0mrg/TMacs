@@ -210,4 +210,39 @@ struct RemoteFilesIntegrationTests {
         let none = try await s.stat(d + "/nothing")
         #expect(none == nil)
     }
+
+    // MARK: Managing files
+
+    @Test func createsRenamesAndDeletes() async throws {
+        let d = try dir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let s = service()
+        try await s.makeDirectory(d + "/new folder")
+        #expect(names(d) == ["new folder"])
+        await #expect(throws: RemoteFileError.alreadyExists(d + "/new folder")) { try await s.makeDirectory(d + "/new folder") }
+        await #expect(throws: RemoteFileError.self) { try await s.makeDirectory(d + "/missing/child") }
+
+        try "x".write(toFile: d + "/a.txt", atomically: true, encoding: .utf8)
+        try await s.rename(d + "/a.txt", to: d + "/new folder/b file.txt")
+        #expect(text(d + "/new folder/b file.txt") == "x" && names(d) == ["new folder"])
+        // Renaming never overwrites, and a missing source is reported.
+        try "y".write(toFile: d + "/c.txt", atomically: true, encoding: .utf8)
+        await #expect(throws: RemoteFileError.alreadyExists(d + "/new folder/b file.txt")) { try await s.rename(d + "/c.txt", to: d + "/new folder/b file.txt") }
+        await #expect(throws: RemoteFileError.notFound(d + "/nope")) { try await s.rename(d + "/nope", to: d + "/other") }
+        #expect(text(d + "/c.txt") == "y")
+
+        // Files go; non-empty folders are refused; empty folders go.
+        try await s.remove(d + "/c.txt")
+        #expect(!FileManager.default.fileExists(atPath: d + "/c.txt"))
+        await #expect(throws: RemoteFileError.notEmpty(d + "/new folder")) { try await s.remove(d + "/new folder") }
+        try await s.remove(d + "/new folder/b file.txt")
+        try await s.remove(d + "/new folder")
+        #expect(names(d).isEmpty)
+        await #expect(throws: RemoteFileError.notFound(d + "/gone")) { try await s.remove(d + "/gone") }
+        // A symlink is removed, not what it points to.
+        try "t".write(toFile: d + "/target", atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: d + "/link", withDestinationPath: d + "/target")
+        try await s.remove(d + "/link")
+        #expect(names(d) == ["target"])
+    }
 }

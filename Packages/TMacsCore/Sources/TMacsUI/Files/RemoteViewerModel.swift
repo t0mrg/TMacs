@@ -24,10 +24,19 @@ final class RemoteViewerModel {
     private let files: RemoteFiles
     private let defaults: UserDefaults
 
+    /// The folder shown as the root of the tree.
     private(set) var directory: RemoteDirectory?
     private(set) var listingError: String?
     private(set) var isListing = false
     var showHidden = false
+    /// Name filter for the tree (case-insensitive substring of file names already loaded).
+    var filter = ""
+    /// Folders opened in the tree (by path) and what was read from them.
+    private(set) var expanded: Set<String> = []
+    private var childrenByDir: [String: [RemoteEntry]] = [:]
+    private(set) var loadingDirs: Set<String> = []
+    /// Set when an operation (new file, rename, delete, expanding a folder) failed; the view shows it.
+    var operationError: String?
     private(set) var tabs: [OpenDocument] = []
     private(set) var activeID: UUID?
     var markdownMode: MarkdownMode = .preview
@@ -52,13 +61,53 @@ final class RemoteViewerModel {
     var activePath: String? { active?.path }
     var hasUnsavedChanges: Bool { tabs.contains { $0.isDirty } }
 
-    var visibleEntries: [RemoteEntry] {
-        let all = directory?.entries ?? []
-        let shown = showHidden ? all : all.filter { !$0.isHidden }
+    /// One line of the tree.
+    struct FileRow: Identifiable, Equatable {
+        let entry: RemoteEntry
+        let path: String
+        let depth: Int
+        let isExpanded: Bool
+        let isLoading: Bool
+        var id: String { path }
+        var isDirectory: Bool { entry.kind == .directory }
+    }
+
+    static func join(_ dir: String, _ name: String) -> String { (dir == "/" ? "" : dir) + "/" + name }
+
+    private func sortedVisible(_ entries: [RemoteEntry]) -> [RemoteEntry] {
+        let shown = showHidden ? entries : entries.filter { !$0.isHidden }
         return shown.sorted {
             if ($0.kind == .directory) != ($1.kind == .directory) { return $0.kind == .directory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+
+    private func matches(_ name: String) -> Bool { filter.isEmpty || name.localizedCaseInsensitiveContains(filter) }
+
+    /// True if something loaded below `dir` matches the filter (so the folder stays visible while filtering).
+    private func hasMatch(below dir: String) -> Bool {
+        for e in sortedVisible(childrenByDir[dir] ?? []) {
+            if matches(e.name) { return true }
+            if e.kind == .directory, hasMatch(below: Self.join(dir, e.name)) { return true }
+        }
+        return false
+    }
+
+    /// The tree flattened to the rows that are showing: folders first, expanded folders followed by their content.
+    var rows: [FileRow] {
+        guard let root = directory else { return [] }
+        var out: [FileRow] = []
+        func visit(_ dir: String, _ depth: Int) {
+            for e in sortedVisible(childrenByDir[dir] ?? []) {
+                let path = Self.join(dir, e.name)
+                let open = e.kind == .directory && expanded.contains(path)
+                guard filter.isEmpty || matches(e.name) || (e.kind == .directory && hasMatch(below: path)) else { continue }
+                out.append(FileRow(entry: e, path: path, depth: depth, isExpanded: open, isLoading: loadingDirs.contains(path)))
+                if open { visit(path, depth + 1) }
+            }
+        }
+        visit(root.path, 0)
+        return out
     }
 
     // MARK: Session memory (#85)
@@ -108,7 +157,9 @@ final class RemoteViewerModel {
     }
 
     private func apply(_ dir: RemoteDirectory) {
+        if directory?.path != dir.path { expanded = []; childrenByDir = [:]; filter = "" }
         directory = dir
+        childrenByDir[dir.path] = dir.entries
         listingError = nil
         remember()
     }
@@ -119,16 +170,41 @@ final class RemoteViewerModel {
     }
 
     func reload() async {
-        if let dir = directory?.path { await list(dir) }
+        if let dir = directory?.path {
+            await list(dir)
+            for open in expanded { await loadChildren(of: open) }
+        }
         if let doc = active, !doc.isDirty { await load(doc) }
     }
 
-    /// Activates an entry of the current listing: directories navigate, files open (as a preview tab).
-    func activate(_ entry: RemoteEntry) async {
-        guard let dir = directory?.path else { return }
-        let path = (dir == "/" ? "" : dir) + "/" + entry.name
-        if entry.kind == .directory { await list(path) } else { await open(path, preview: true) }
+    /// Reads (or re-reads) one folder of the tree.
+    func loadChildren(of path: String) async {
+        loadingDirs.insert(path)
+        defer { loadingDirs.remove(path) }
+        do { childrenByDir[path] = try await files.list(path).entries }
+        catch {
+            // A folder that disappeared or cannot be read is closed again, with the reason shown.
+            expanded.remove(path)
+            operationError = error.localizedDescription
+        }
     }
+
+    /// A click on a tree row: folders open or close, files open in a preview tab.
+    func activate(_ row: FileRow) async {
+        if row.isDirectory { await toggle(row) } else { await open(row.path, preview: true) }
+    }
+
+    func toggle(_ row: FileRow) async {
+        guard row.isDirectory else { return }
+        if expanded.contains(row.path) { expanded.remove(row.path); return }
+        expanded.insert(row.path)
+        if childrenByDir[row.path] == nil { await loadChildren(of: row.path) }
+    }
+
+    func collapse(_ row: FileRow) { expanded.remove(row.path) }
+
+    /// Makes a folder the root of the tree.
+    func setRoot(_ path: String) async { await list(path) }
 
     /// Follows a link from a Markdown file: relative to the file's directory, `#fragment` and queries dropped.
     func follow(link: String) async {
@@ -273,6 +349,77 @@ final class RemoteViewerModel {
         if let current = doc.changedOnServer ?? (doc.conflict ?? nil) { doc.version = current }
         doc.changedOnServer = nil
         doc.conflict = nil
+    }
+
+    // MARK: Managing files
+
+    /// A name for a new entry must be a single path component.
+    static func validName(_ name: String) -> String? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, n != ".", n != "..", !n.contains("/"), !n.contains("\n") else { return nil }
+        return n
+    }
+
+    private func refresh(folder path: String) async {
+        if directory?.path == path { await list(path) } else if childrenByDir[path] != nil { await loadChildren(of: path) }
+    }
+
+    /// Creates an empty file in `dir` and opens it for editing. Returns false (with `operationError` set) on failure.
+    @discardableResult
+    func createFile(named name: String, in dir: String) async -> Bool {
+        guard let name = Self.validName(name) else { operationError = "That is not a valid file name."; return false }
+        let path = Self.join(dir, name)
+        do { try await files.write(path, data: Data(), expecting: nil, mustNotExist: true) }
+        catch RemoteFileError.conflict { operationError = RemoteFileError.alreadyExists(path).localizedDescription; return false }
+        catch { operationError = error.localizedDescription; return false }
+        expanded.insert(dir)
+        await refresh(folder: dir)
+        await open(path, preview: false)
+        if let doc = active, doc.path == path { beginEditing(doc) }
+        return true
+    }
+
+    @discardableResult
+    func createFolder(named name: String, in dir: String) async -> Bool {
+        guard let name = Self.validName(name) else { operationError = "That is not a valid folder name."; return false }
+        let path = Self.join(dir, name)
+        do { try await files.makeDirectory(path) } catch { operationError = error.localizedDescription; return false }
+        expanded.insert(dir)
+        await refresh(folder: dir)
+        expanded.insert(path)
+        childrenByDir[path] = []
+        return true
+    }
+
+    /// Renames within the same folder. Open tabs follow the new name.
+    @discardableResult
+    func rename(_ path: String, to name: String) async -> Bool {
+        guard let name = Self.validName(name) else { operationError = "That is not a valid name."; return false }
+        let parent = PathReference.parentPath(of: path)
+        let target = Self.join(parent, name)
+        guard target != path else { return true }
+        if let dirty = tabs.first(where: { ($0.path == path || $0.path.hasPrefix(path + "/")) && $0.isDirty }) {
+            operationError = "“\(dirty.name)” has unsaved changes. Save or close it first."
+            return false
+        }
+        do { try await files.rename(path, to: target) } catch { operationError = error.localizedDescription; return false }
+        for doc in tabs where doc.path == path || doc.path.hasPrefix(path + "/") { doc.path = target + doc.path.dropFirst(path.count) }
+        if expanded.remove(path) != nil { expanded.insert(target) }
+        childrenByDir[path] = nil
+        await refresh(folder: parent)
+        remember()
+        return true
+    }
+
+    /// Deletes a file or an empty folder (the view has asked first). Open tabs for it are closed.
+    @discardableResult
+    func delete(_ path: String) async -> Bool {
+        do { try await files.remove(path) } catch { operationError = error.localizedDescription; return false }
+        for doc in tabs where doc.path == path || doc.path.hasPrefix(path + "/") { await close(doc) }
+        expanded.remove(path)
+        childrenByDir[path] = nil
+        await refresh(folder: PathReference.parentPath(of: path))
+        return true
     }
 
     // MARK: Watching (#85)

@@ -47,8 +47,43 @@ struct TMacsApp: App {
             if parts.count == 2 {
                 openWindow(value: RemoteFileRequest(host: parts[0], path: parts[1]))
                 try? await Task.sleep(for: .seconds(8))
-                let titles = NSApp.windows.map { "\($0.title) | \(type(of: $0.contentView as Any))" }.joined(separator: "\n")
-                try? titles.write(toFile: dump + ".files", atomically: true, encoding: .utf8)
+                func tree(_ v: NSView, _ d: Int, _ out: inout [String]) {
+                    let n = String(describing: type(of: v))
+                    if d <= 12, !n.hasPrefix("_") || n.contains("Segmented") { out.append(String(repeating: " ", count: d) + "\(n) \(v.frame) hidden=\(v.isHidden)" + ((v as? NSTextView).map { " text=\($0.string.count)" } ?? "")) }
+                    v.subviews.forEach { tree($0, d + 1, &out) }
+                }
+                func dumpWindows(_ label: String) -> String {
+                    var out = ["=== \(label)"]
+                    for w in NSApp.windows where w.title.contains("—") { out.append("window \(w.title) frame=\(w.frame)"); if let cv = w.contentView { tree(cv, 0, &out) } }
+                    return out.joined(separator: "\n")
+                }
+                var report = dumpWindows("after load")
+                if env["TMACS_AUTOFILES_SOURCE"] != nil {
+                    func segmented(_ v: NSView) -> NSSegmentedControl? { (v as? NSSegmentedControl) ?? v.subviews.lazy.compactMap(segmented).first }
+                    if let w = NSApp.windows.first(where: { $0.title.contains("—") }), let cv = w.contentView, let seg = segmented(cv) {
+                        seg.selectedSegment = 1
+                        seg.sendAction(seg.action, to: seg.target)
+                        try? await Task.sleep(for: .seconds(4))
+                        report += "\n" + dumpWindows("after choosing Source")
+                        func editor(_ v: NSView) -> NSTextView? { (v as? NSTextView).flatMap { $0.isEditable == false && $0.string.count > 100 ? $0 : nil } ?? v.subviews.lazy.compactMap(editor).first }
+                        if let tv = editor(cv), let scroll = tv.enclosingScrollView, let storage = tv.textStorage {
+                            let fg = storage.attribute(.foregroundColor, at: min(200, storage.length - 1), effectiveRange: nil) as? NSColor
+                            var colours = Set<String>()
+                            storage.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: min(storage.length, 4000))) { v, _, _ in if let c = v as? NSColor { colours.insert(c.usingColorSpace(.sRGB).map { String(format: "%02x%02x%02x", Int($0.redComponent * 255), Int($0.greenComponent * 255), Int($0.blueComponent * 255)) } ?? "?") } }
+                            var differing = 0
+                            if let rep = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) {
+                                scroll.cacheDisplay(in: scroll.bounds, to: rep)
+                                let bg = rep.colorAt(x: rep.pixelsWide - 30, y: rep.pixelsHigh - 30)!.usingColorSpace(.sRGB)!
+                                for y in stride(from: 0, to: rep.pixelsHigh, by: 2) { for x in stride(from: 70, to: rep.pixelsWide - 20, by: 2) {
+                                    let c = rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+                                    if abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent) + abs(c.blueComponent - bg.blueComponent) > 0.25 { differing += 1 }
+                                } }
+                            }
+                            report += "\nSOURCE: textColor@200=\(String(describing: fg)) colours=\(colours.sorted()) tvBackground=\(tv.backgroundColor) scrollBackground=\(scroll.backgroundColor) drawsBackground=\(tv.drawsBackground) differingPixels=\(differing) appearance=\(w.effectiveAppearance.name.rawValue)"
+                        } else { report += "\nSOURCE: no editor text view found" }
+                    } else { report += "\nno segmented control found" }
+                }
+                try? report.write(toFile: dump + ".files", atomically: true, encoding: .utf8)
                 NSApp.terminate(nil)
             }
         }

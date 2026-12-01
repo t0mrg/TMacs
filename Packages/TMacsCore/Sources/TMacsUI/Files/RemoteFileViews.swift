@@ -41,17 +41,51 @@ public struct RemoteFileView: View {
     private let request: RemoteFileRequest
     @State private var pathText = ""
     @State private var closing: OpenDocument?
+    @State private var selection: String?
+    @State private var prompt: NamePrompt?
+    @State private var promptText = ""
+    @State private var deleting: FileRowTarget?
+    @State private var editingPath = false
+
+    /// What the name prompt is for.
+    enum NamePrompt: Identifiable {
+        case newFile(dir: String), newFolder(dir: String), rename(path: String, current: String)
+        var id: String {
+            switch self { case .newFile(let d): "file:\(d)"; case .newFolder(let d): "folder:\(d)"; case .rename(let p, _): "rename:\(p)" }
+        }
+        var title: String {
+            switch self { case .newFile: "New File"; case .newFolder: "New Folder"; case .rename: "Rename" }
+        }
+        var message: String {
+            switch self {
+            case .newFile(let d): "Created in \(d)"
+            case .newFolder(let d): "Created in \(d)"
+            case .rename(let p, _): "Renaming \((p as NSString).lastPathComponent)"
+            }
+        }
+        var action: String { if case .rename = self { "Rename" } else { "Create" } }
+    }
+
+    struct FileRowTarget: Identifiable { let path: String; let isDirectory: Bool; var id: String { path } }
 
     public init(request: RemoteFileRequest, probe: SSHProbe) {
         self.request = request
         _model = State(initialValue: RemoteViewerModel(host: request.host, files: RemoteFiles(host: request.host, probe: probe)))
     }
 
+    /// For tests: a view driven by a model the test also holds.
+    init(request: RemoteFileRequest, model: RemoteViewerModel) {
+        self.request = request
+        _model = State(initialValue: model)
+    }
+
     public var body: some View {
         let _ = Preferences.shared.themeName
-        HSplitView {
-            sidebar.frame(minWidth: 230, idealWidth: 290, maxWidth: 480)
-            detail.frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 230, ideal: 300, max: 520)
+        } detail: {
+            detail
         }
         .frame(minWidth: 760, minHeight: 440)
         .navigationTitle(title)
@@ -59,7 +93,6 @@ public struct RemoteFileView: View {
         .task { await model.watch() }
         .focusedSceneValue(\.remoteViewer, model)
         .background(WindowCloseGuard(isDirty: { model.hasUnsavedChanges }, onEdited: model.hasUnsavedChanges))
-        .onChange(of: model.directory?.path) { _, new in if let new { pathText = new } }
         .alert("The file changed on the server", isPresented: Binding(get: { model.active?.conflict != nil }, set: { _ in }), presenting: model.active) { doc in
             Button("Overwrite Theirs", role: .destructive) { Task { await model.save(doc, overwrite: true) } }
             Button("Load Theirs") { Task { await model.revert(doc) } }
@@ -70,6 +103,17 @@ public struct RemoteFileView: View {
             Button("Discard", role: .destructive) { Task { await model.close(doc) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("Your changes will be lost if you don't save them.") }
+        .alert(prompt?.title ?? "", isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } }), presenting: prompt) { p in
+            TextField("Name", text: $promptText)
+            Button(p.action) { Task { await perform(p, name: promptText) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { p in Text(p.message) }
+        .confirmationDialog("Delete “\(deleting.map { ($0.path as NSString).lastPathComponent } ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { t in
+            Button("Delete from \(model.host)", role: .destructive) { Task { _ = await model.delete(t.path) } }
+        } message: { t in Text(t.isDirectory ? "The empty folder will be removed from the server. This cannot be undone." : "The file will be removed from the server. This cannot be undone.") }
+        .alert("That did not work", isPresented: Binding(get: { model.operationError != nil }, set: { if !$0 { model.operationError = nil } })) {
+            Button("OK") {}
+        } message: { Text(model.operationError ?? "") }
     }
 
     private var title: String {
@@ -77,41 +121,146 @@ public struct RemoteFileView: View {
         return "\(model.directory?.path ?? "Files") — \(model.host)"
     }
 
-    // MARK: Sidebar
+    private func perform(_ p: NamePrompt, name: String) async {
+        switch p {
+        case .newFile(let dir): await model.createFile(named: name, in: dir)
+        case .newFolder(let dir): await model.createFolder(named: name, in: dir)
+        case .rename(let path, _): await model.rename(path, to: name)
+        }
+    }
+
+    private func ask(_ p: NamePrompt) {
+        if case .rename(_, let current) = p { promptText = current } else { promptText = "" }
+        prompt = p
+    }
+
+    // MARK: Sidebar: path, tools, filter, tree
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button { Task { await model.goUp() } } label: { Image(systemName: "chevron.up") }
-                    .help("Parent folder").disabled(model.directory?.path == "/")
-                TextField("Path", text: $pathText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                    .onSubmit { Task { await model.start(RemoteFileRequest(host: model.host, path: pathText)) } }
-                Button { Task { await model.reload() } } label: { Image(systemName: "arrow.clockwise") }.help("Reload")
-                Toggle(isOn: $model.showHidden) { Image(systemName: "eye") }.toggleStyle(.button).help("Show hidden files")
-            }
-            .buttonStyle(.borderless)
-            .padding(8)
+            pathBar
+            toolRow
             Divider()
             if let error = model.listingError {
                 Text(error).font(.callout).foregroundStyle(.red).padding()
                 Spacer()
-            } else if model.isListing && model.directory == nil {
+            } else if model.directory == nil {
                 ProgressView().padding(); Spacer()
             } else {
-                List(model.visibleEntries) { entry in
-                    Button { Task { await model.activate(entry) } } label: { EntryRow(entry: entry, selected: isSelected(entry)) }
-                        .buttonStyle(.plain)
-                }
-                .listStyle(.sidebar)
+                tree
             }
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
+                TextField("Filter", text: $model.filter).textFieldStyle(.plain)
+                if !model.filter.isEmpty {
+                    Button { model.filter = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
         }
     }
 
-    private func isSelected(_ entry: RemoteEntry) -> Bool {
-        guard let dir = model.directory?.path, let file = model.activePath else { return false }
-        return file == (dir == "/" ? "" : dir) + "/" + entry.name
+    /// Clickable path segments; the pencil switches to typing a path.
+    private var pathBar: some View {
+        HStack(spacing: 4) {
+            if editingPath {
+                TextField("Path", text: $promptText)
+                    .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
+                    .onSubmit { editingPath = false; Task { await model.setRoot(promptText) } }
+                    .onExitCommand { editingPath = false }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(Array(crumbs.enumerated()), id: \.offset) { i, crumb in
+                            if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(.tertiary) }
+                            Button(crumb.name) { Task { await model.setRoot(crumb.path) } }
+                                .buttonStyle(.plain).font(.system(size: 12, weight: i == crumbs.count - 1 ? .semibold : .regular))
+                                .foregroundStyle(i == crumbs.count - 1 ? .primary : .secondary)
+                        }
+                    }
+                }
+            }
+            Button { promptText = model.directory?.path ?? ""; editingPath.toggle() } label: { Image(systemName: editingPath ? "checkmark" : "pencil") }
+                .buttonStyle(.borderless).help("Type a path")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+    }
+
+    private var crumbs: [(name: String, path: String)] {
+        guard let path = model.directory?.path else { return [] }
+        var out: [(String, String)] = [("/", "/")]
+        var acc = ""
+        for part in path.split(separator: "/") { acc += "/" + part; out.append((String(part), acc)) }
+        return out
+    }
+
+    private var toolRow: some View {
+        HStack(spacing: 10) {
+            Button { Task { await model.goUp() } } label: { Image(systemName: "arrow.up") }.help("Parent folder").disabled(model.directory?.path == "/")
+            Button { Task { await model.reload() } } label: { Image(systemName: "arrow.clockwise") }.help("Reload")
+            Spacer()
+            Button { if let d = model.directory?.path { ask(.newFile(dir: d)) } } label: { Image(systemName: "doc.badge.plus") }.help("New file here")
+            Button { if let d = model.directory?.path { ask(.newFolder(dir: d)) } } label: { Image(systemName: "folder.badge.plus") }.help("New folder here")
+            Toggle(isOn: $model.showHidden) { Image(systemName: model.showHidden ? "eye" : "eye.slash") }.toggleStyle(.button).help("Show hidden files")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10).padding(.bottom, 6)
+    }
+
+    private var tree: some View {
+        let rows = model.rows
+        return List(selection: $selection) {
+            ForEach(rows) { row in
+                TreeRow(row: row, selected: row.path == model.activePath, toggle: { Task { await model.toggle(row) } })
+                    .tag(row.path)
+                    .contextMenu { contextMenu(for: row) }
+            }
+            if rows.isEmpty {
+                Text(model.filter.isEmpty ? "Empty folder" : "No matches").foregroundStyle(.secondary).font(.callout)
+            }
+        }
+        .listStyle(.sidebar)
+        .onChange(of: selection) { _, new in
+            guard let new, let row = model.rows.first(where: { $0.path == new }), !row.isDirectory else { return }
+            Task { await model.activate(row) }
+        }
+        .onKeyPress(.rightArrow) { act { r in if r.isDirectory, !r.isExpanded { await model.toggle(r) } } }
+        .onKeyPress(.leftArrow) { act { r in if r.isDirectory, r.isExpanded { model.collapse(r) } } }
+        .onKeyPress(.return) { act { r in await model.activate(r) } }
+        .onKeyPress(.space) { act { r in await model.activate(r) } }
+    }
+
+    /// Runs a keyboard action on the selected row.
+    private func act(_ body: @escaping @MainActor (RemoteViewerModel.FileRow) async -> Void) -> KeyPress.Result {
+        guard let s = selection, let row = model.rows.first(where: { $0.path == s }) else { return .ignored }
+        Task { await body(row) }
+        return .handled
+    }
+
+    @ViewBuilder private func contextMenu(for row: RemoteViewerModel.FileRow) -> some View {
+        let folder = row.isDirectory ? row.path : PathReference.parentPath(of: row.path)
+        if row.isDirectory {
+            Button(row.isExpanded ? "Collapse" : "Expand") { Task { await model.toggle(row) } }
+            Button("Set as Root") { Task { await model.setRoot(row.path) } }
+        } else {
+            Button("Open") { Task { await model.open(row.path, preview: true) } }
+            Button("Open in New Tab") { Task { await model.open(row.path, preview: false) } }
+        }
+        Divider()
+        Button("New File…") { ask(.newFile(dir: folder)) }
+        Button("New Folder…") { ask(.newFolder(dir: folder)) }
+        Divider()
+        Button("Rename…") { ask(.rename(path: row.path, current: row.entry.name)) }
+        Button("Delete…", role: .destructive) { deleting = FileRowTarget(path: row.path, isDirectory: row.isDirectory) }
+        Divider()
+        Button("Copy Path") { copy(row.path) }
+        Button("Copy as host:path") { copy("\(model.host):\(row.path)") }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // MARK: Detail: one view (an HSplitView turns every top-level child into its own pane)
@@ -315,20 +464,40 @@ private struct WindowCloseGuard: NSViewRepresentable {
     }
 }
 
-private struct EntryRow: View {
-    let entry: RemoteEntry
+private struct TreeRow: View {
+    let row: RemoteViewerModel.FileRow
     let selected: Bool
+    let toggle: () -> Void
+
+    private var symbol: String {
+        if row.isDirectory { return row.isExpanded ? "folder.fill" : "folder" }
+        let ext = PathReference.fileExtension(of: row.entry.name)
+        if RemoteViewerModel.markdownExtensions.contains(ext) { return "doc.richtext" }
+        if RemoteViewerModel.imageExtensions.contains(ext) { return "photo" }
+        if SyntaxLanguage.name(forPath: row.entry.name) != nil { return "chevron.left.forwardslash.chevron.right" }
+        return "doc"
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: entry.kind == .directory ? "folder.fill" : RemoteViewerModel.markdownExtensions.contains(PathReference.fileExtension(of: entry.name)) ? "doc.richtext" : "doc")
-                .foregroundStyle(entry.kind == .directory ? Color.accentColor : Color.secondary).frame(width: 18)
-            Text(entry.name).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: 5) {
+            Color.clear.frame(width: CGFloat(row.depth) * 14, height: 1)
+            if row.isDirectory {
+                Button(action: toggle) {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(row.isExpanded ? 90 : 0)).frame(width: 12, height: 14)
+                }.buttonStyle(.plain)
+            } else {
+                Color.clear.frame(width: 12, height: 1)
+            }
+            Image(systemName: symbol).foregroundStyle(row.isDirectory ? Color.accentColor : Color.secondary).frame(width: 16)
+            Text(row.entry.name).lineLimit(1).truncationMode(.middle).fontWeight(selected ? .semibold : .regular)
             Spacer(minLength: 4)
-            if entry.kind == .file { Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)).font(.caption).foregroundStyle(.tertiary) }
+            if row.isLoading { ProgressView().controlSize(.mini) }
+            else if row.entry.kind == .file { Text(ByteCountFormatter.string(fromByteCount: row.entry.size, countStyle: .file)).font(.caption2).foregroundStyle(.tertiary) }
         }
-        .padding(.vertical, 2).padding(.horizontal, 4)
-        .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Color.accentColor.opacity(0.22) : .clear))
+        .padding(.vertical, 1)
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) { if row.isDirectory { toggle() } }
     }
 }
 
@@ -358,6 +527,10 @@ struct MarkdownWebView: NSViewRepresentable {
     static var baseURL: URL { URL(string: "tmacs-remote://doc/" + String(repeating: "_tmacs_/", count: baseDepth))! }
 
     func makeCoordinator() -> Coordinator { Coordinator(onLink: onLink) }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: WKWebView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: proposal.height ?? 300)
+    }
 
     /// The `tmacs-remote` scheme must be registered with WebKit: otherwise a document whose base URL uses it makes
     /// macOS look for an application to open the URL ("There is no application set to open the URL ...").
