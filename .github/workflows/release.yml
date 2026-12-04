@@ -51,7 +51,16 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           # The certificate's SHA-1 identifies it without putting the owner's name on the command line.
           LINE=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 || true)
-          if [ -z "$LINE" ]; then echo "::error::No valid 'Developer ID Application' identity in DEVELOPER_ID_CERT_P12"; exit 1; fi
+          if [ -z "$LINE" ]; then
+            echo "::error::No valid 'Developer ID Application' identity in DEVELOPER_ID_CERT_P12"
+            # What the file did contain, with owners' names removed (this log is public).
+            redact() { sed -E 's/"([^:"]+): [^"]*"/"\1: <redacted>"/g'; }
+            echo "Code signing identities (certificate plus private key), valid or not:"
+            security find-identity -p codesigning "$KEYCHAIN" | redact
+            echo "Certificates:"
+            security find-certificate -a "$KEYCHAIN" | grep '"labl"' | sed -E 's/.*<blob>=//' | redact
+            exit 1
+          fi
           echo "::add-mask::$(echo "$LINE" | sed -E 's/.*"(.+)"/\1/')"
           echo "identity=$(echo "$LINE" | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
