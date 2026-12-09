@@ -70,11 +70,11 @@ E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8. E2 and E4 are independent a
 - #47 Scrollback, search, selection, mouse
 - #48 Preferences
 - #49 App icon
-- #50 Signing, notarization, DMG, Sparkle (needs human input: Developer ID credentials)
+- #50 Signing, notarization, DMG (done in 0.5.2); Sparkle updates still open
 
 ## Needs human input (known)
 - Bundle identifier (#2).
-- Signing certificates and notarization credentials (#50).
+- Sparkle update keys and appcast hosting (#50).
 - Any visual design sign-off beyond the spec.
 
 ### E9 Remote files: browse, preview, edit (#79)

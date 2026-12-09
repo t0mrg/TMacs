@@ -23,10 +23,7 @@ brew install --cask t0mrg/tap/tmacs
 
 **Or download** [TMacs.dmg](https://github.com/t0mrg/TMacs/releases/latest/download/TMacs.dmg), open it and drag TMacs to Applications.
 
-> **First launch.** TMacs is not yet signed with an Apple Developer ID, so macOS may say the app "can't be opened". The Homebrew cask clears this for you. If you installed from the DMG, either right-click TMacs.app and choose **Open**, or run:
-> ```bash
-> xattr -dr com.apple.quarantine /Applications/TMacs.app
-> ```
+TMacs is signed with a Developer ID and notarized by Apple, so macOS opens it without a warning (it may ask once to confirm that the app was downloaded from the internet). Releases before 0.5.2 were not signed: if you still have one, update it.
 
 The server only needs **tmux** (2.7 or newer; 3.2+ is best) and an SSH login that works from this Mac.
 
