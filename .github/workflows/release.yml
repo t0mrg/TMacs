@@ -1,8 +1,8 @@
 name: Release
 
 # Builds TMacs.app and a DMG. With the signing secrets configured (see docs/RELEASING.md) the app is signed with a
-# Developer ID certificate and notarized; without them an ad-hoc signed DMG is produced (it runs after
-# right-click > Open, but Gatekeeper will warn).
+# Developer ID certificate and notarized. Without them a manual run produces an ad-hoc signed DMG (Gatekeeper will
+# warn); a tag build fails instead, so an unsigned DMG is never published.
 on:
   push:
     tags: ["v*"]
@@ -35,43 +35,95 @@ jobs:
           CERT_P12: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
           CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
         run: |
-          if [ -z "$CERT_P12" ]; then echo "identity=-" >> "$GITHUB_OUTPUT"; echo "No signing secrets: ad-hoc signing"; exit 0; fi
+          if [ -z "$CERT_P12" ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::No signing secrets: refusing to publish an unsigned release"; exit 1; fi
+            echo "identity=-" >> "$GITHUB_OUTPUT"; echo "No signing secrets: ad-hoc signing"; exit 0
+          fi
           KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           echo "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          if ! security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"; then
+            echo "::error::The certificate file could not be read: wrong DEVELOPER_ID_CERT_PASSWORD, or DEVELOPER_ID_CERT_P12 is not a base64-encoded .p12"
+            echo "Decoded size: $(wc -c < "$RUNNER_TEMP/cert.p12") bytes; secret length: ${#CERT_P12}; password length: ${#CERT_PASSWORD}"
+            file "$RUNNER_TEMP/cert.p12"
+            # LibreSSL says whether the password matches ("MAC verified OK" or "Mac verify error").
+            openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -noout -passin env:CERT_PASSWORD 2>&1 | head -5 || true
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.+)"/\1/')
-          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
+          # The certificate's SHA-1 identifies it without putting the owner's name on the command line.
+          LINE=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 || true)
+          if [ -z "$LINE" ]; then
+            echo "::error::No valid 'Developer ID Application' identity in DEVELOPER_ID_CERT_P12"
+            # What the file did contain, with owners' names removed (this log is public).
+            redact() { sed -E 's/"([^:"]+): [^"]*"/"\1: <redacted>"/g'; }
+            echo "Code signing identities (certificate plus private key), valid or not:"
+            security find-identity -p codesigning "$KEYCHAIN" | redact
+            echo "Certificates:"
+            security find-certificate -a "$KEYCHAIN" | grep '"labl"' | sed -E 's/.*<blob>=//' | redact
+            exit 1
+          fi
+          echo "::add-mask::$(echo "$LINE" | sed -E 's/.*"(.+)"/\1/')"
+          echo "identity=$(echo "$LINE" | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
       - name: Build
         env:
           IDENTITY: ${{ steps.signing.outputs.identity }}
+          APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
         run: |
+          SIGN=(CODE_SIGN_IDENTITY="$IDENTITY" CODE_SIGN_STYLE=Manual)
+          if [ "$IDENTITY" != "-" ]; then
+            # get-task-allow (a debugging entitlement Xcode adds to plain builds) is rejected by notarization.
+            SIGN+=(DEVELOPMENT_TEAM="$APPLE_TEAM_ID" OTHER_CODE_SIGN_FLAGS="--timestamp" CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
+          fi
           xcodebuild -project TMacs.xcodeproj -scheme TMacs -configuration Release \
             -destination 'platform=macOS' -skipPackagePluginValidation \
             -derivedDataPath build/dd ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGN_IDENTITY="$IDENTITY" CODE_SIGN_STYLE=Manual OTHER_CODE_SIGN_FLAGS="--timestamp" build
+            "${SIGN[@]}" build
           rm -rf build/TMacs.app
           cp -R build/dd/Build/Products/Release/TMacs.app build/TMacs.app
           codesign --verify --deep --strict build/TMacs.app
 
-      - name: Make DMG
-        run: scripts/make-dmg.sh build/TMacs.app build/TMacs.dmg
-
-      - name: Notarize and staple
+      - name: Notarize and staple the app
         if: steps.signing.outputs.identity != '-'
         env:
           APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
         run: |
-          xcrun notarytool submit build/TMacs.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          ditto -c -k --keepParent build/TMacs.app build/TMacs.zip
+          scripts/notarize.sh build/TMacs.zip
+          xcrun stapler staple build/TMacs.app
+
+      - name: Make DMG
+        env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          scripts/make-dmg.sh build/TMacs.app build/TMacs.dmg
+          if [ "$IDENTITY" != "-" ]; then codesign --sign "$IDENTITY" --timestamp build/TMacs.dmg; fi
+
+      - name: Notarize and staple the DMG
+        if: steps.signing.outputs.identity != '-'
+        env:
+          APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.NOTARY_APP_PASSWORD }}
+        run: |
+          scripts/notarize.sh build/TMacs.dmg
           xcrun stapler staple build/TMacs.dmg
+
+      - name: Check Gatekeeper accepts the result
+        if: steps.signing.outputs.identity != '-'
+        run: |
+          xcrun stapler validate build/TMacs.app
+          xcrun stapler validate build/TMacs.dmg
+          spctl --assess --type execute build/TMacs.app
+          spctl --assess --type open --context context:primary-signature build/TMacs.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
